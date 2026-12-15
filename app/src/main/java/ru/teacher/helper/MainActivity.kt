@@ -10,6 +10,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +47,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -132,7 +144,9 @@ fun App() {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val cs = remember { ChatsState(ctx.applicationContext) }
-    var screen by remember { mutableStateOf(0) } // 0 — чат, 1 — настройки, 2 — список чатов
+    var screen by remember { mutableStateOf(0) } // 0 — чат, 1 — настройки; список чатов — боковая панель
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
     var ready by remember { mutableStateOf(Dict.ready) }
     var prog by remember { mutableStateOf(0) }
     var err by remember { mutableStateOf("") }
@@ -157,16 +171,28 @@ fun App() {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
-        when (screen) {
-            0 -> MainScreen(prefs, cs, ready, prog, err, upd, { screen = 1 }, { screen = 2 })
-            1 -> {
-                BackHandler { screen = 0 }
-                SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
-            }
-            else -> {
-                BackHandler { screen = 0 }
-                HistoryScreen(cs) { screen = 0 }
+    BackHandler(enabled = drawerState.isOpen) { drawerScope.launch { drawerState.close() } }
+
+    Box(Modifier.fillMaxSize().background(BG)) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = screen == 0,
+            drawerContent = {
+                ChatsDrawer(
+                    cs,
+                    onNew = { cs.newChat(); drawerScope.launch { drawerState.close() } },
+                    onOpen = { id -> cs.open(id); drawerScope.launch { drawerState.close() } },
+                )
+            },
+        ) {
+            Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
+                when (screen) {
+                    0 -> MainScreen(prefs, cs, ready, prog, err, upd, { screen = 1 }, { drawerScope.launch { drawerState.open() } })
+                    else -> {
+                        BackHandler { screen = 0 }
+                        SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
+                    }
+                }
             }
         }
     }
@@ -235,18 +261,44 @@ fun AnalysisView(r: Analysis, spell: Boolean, stress: Boolean, onReplace: (Strin
     }
 }
 
-/** Сообщение пользователя справа и ответ слева — как в обычном чате. */
+/** Пузырь пользователя: длинный (распознанный) текст сворачивается, кнопка плавно раскрывает его целиком. */
 @Composable
-fun TurnView(t: Turn, an: Analysis?, onReplace: (String, String) -> Unit) {
-    var details by remember(t.id) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Box(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp)).background(SEND).padding(horizontal = 14.dp, vertical = 10.dp)) {
-                SelectionContainer { Text(t.input, color = FG, fontSize = 16.sp, maxLines = 10, overflow = TextOverflow.Ellipsis) }
+fun UserBubble(id: String, text: String) {
+    var expanded by remember(id) { mutableStateOf(false) }
+    var overflow by remember(id, text) { mutableStateOf(false) }
+    Box(
+        Modifier.widthIn(max = 340.dp).clip(RoundedCornerShape(20.dp)).background(SEND)
+            .animateContentSize(animationSpec = tween(320, easing = FastOutSlowInEasing))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Column {
+            SelectionContainer {
+                Text(
+                    text, color = FG, fontSize = 16.sp, lineHeight = 22.sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow },
+                )
+            }
+            if (overflow || expanded) {
+                Text(
+                    if (expanded) "Скрыть" else "Показать весь", color = ACC, fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable { expanded = !expanded }.padding(vertical = 4.dp),
+                )
             }
         }
+    }
+}
+
+/** Сообщение пользователя справа и ответ слева — как в обычном чате. live != null — ответ ещё решается, показываем то, что уже готово. */
+@Composable
+fun TurnView(t: Turn, an: Analysis?, live: String?, onReplace: (String, String) -> Unit) {
+    var details by remember(t.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { UserBubble(t.id, t.input) }
         Spacer(Modifier.height(10.dp))
-        if (t.answer != null) {
+        if (live != null) {
+            Text(if (live.isBlank()) "…" else "$live ▌", fontSize = 24.sp, lineHeight = 34.sp, color = if (live.isBlank()) MUTED else FG)
+        } else if (t.answer != null) {
             // только готовый ответ; разбор — по нажатию
             SelectionContainer { Text(t.answer, fontSize = 24.sp, lineHeight = 34.sp, color = FG) }
             if (!t.details.isNullOrBlank()) {
@@ -255,7 +307,13 @@ fun TurnView(t: Turn, an: Analysis?, onReplace: (String, String) -> Unit) {
                     if (details) "Скрыть разбор" else "Показать разбор", color = ACC, fontSize = 15.sp,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { details = !details }.padding(vertical = 6.dp),
                 )
-                if (details) SelectionContainer { Text(t.details, fontSize = 15.sp, lineHeight = 22.sp, color = MUTED) }
+                AnimatedVisibility(
+                    visible = details,
+                    enter = expandVertically(tween(320, easing = FastOutSlowInEasing)) + fadeIn(tween(320)),
+                    exit = shrinkVertically(tween(260, easing = FastOutSlowInEasing)) + fadeOut(tween(200)),
+                ) {
+                    SelectionContainer { Text(t.details.orEmpty(), fontSize = 15.sp, lineHeight = 22.sp, color = MUTED) }
+                }
             }
         } else if (an == null) {
             Text("…", color = MUTED, fontSize = 18.sp)
@@ -282,11 +340,15 @@ fun MainScreen(
     var agent by remember { mutableStateOf(prefs.agent) }
     // разборы текстов (id хода → (текст, разбор)); считаются по мере показа и при смене слова
     val analyses = remember { mutableStateMapOf<String, Pair<String, Analysis>>() }
+    // ходы, ответ на которые ещё решается: id → то, что уже готово (показывается сразу, не дожидаясь конца)
+    val pending = remember { mutableStateMapOf<String, String>() }
+    // текст, который уже распознан (PDF постранично), пока идёт распознавание остального
+    var ocrLive by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val chat = cs.current
     val turns = chat?.turns ?: emptyList()
 
-    // отправка сообщения: ответ сохраняется в чате сразу
+    // отправка сообщения: оно появляется в чате сразу, ответ дописывается по мере решения
     fun send(raw: String) {
         val t = raw.trim()
         if (t.isEmpty() || working) return
@@ -294,25 +356,33 @@ fun MainScreen(
             working = true
             val id = UUID.randomUUID().toString()
             val ts = System.currentTimeMillis()
+            val useAgent = agent
+            val useSolve = solve
+            val useStress = stress
+            val useSpell = spell
+            ocrLive = ""
+            text = ""
+            pending[id] = ""
+            cs.add(Turn(id, t, null, null, useStress, useSpell, ts))
             // «Ответ» — офлайн-решатель; «ИИ-агент» — то же плюс очистка текста от шума и сверка спорных слов по интернету
-            busy = if (agent) "Агент ищет задание и решает…" else if (solve) "Решаю…" else "Проверяю…"
-            val progress: (Int, Int) -> Unit = { d, n -> busy = (if (agent) "Агент решает… " else "Решаю… ") + "$d из $n" }
+            busy = if (useAgent) "Агент ищет задание и решает…" else if (useSolve) "Решаю…" else "Проверяю…"
+            val progress: (Int, Int) -> Unit = { d, n -> busy = (if (useAgent) "Агент решает… " else "Решаю… ") + "$d из $n" }
+            val part: (String) -> Unit = { pending[id] = it }
             val r = withContext(Dispatchers.Default) {
-                if (agent) {
-                    val sol = Agent.solve(t, progress)
+                if (useAgent) {
+                    val sol = Agent.solve(t, progress, part)
                     if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details)
-                    else Analyzer.run(t, stress, spell, false)
+                    else Analyzer.run(t, useStress, useSpell, false)
+                } else if (useSolve) {
+                    val sol = Solver.run(t, online = false, progress = progress, part = part)
+                    if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details)
+                    else Analyzer.run(t, useStress, useSpell, false)
                 } else {
-                    Analyzer.run(t, stress, spell, solve)
+                    Analyzer.run(t, useStress, useSpell, false)
                 }
             }
-            if (r.answer != null) {
-                cs.add(Turn(id, t, r.answer, r.details, stress, spell, ts))
-            } else {
-                analyses[id] = t to r
-                cs.add(Turn(id, t, null, null, stress, spell, ts))
-            }
-            text = ""
+            if (r.answer != null) cs.updateTurn(id, r.answer, r.details) else analyses[id] = t to r
+            pending.remove(id)
             busy = ""
             working = false
         }
@@ -321,12 +391,17 @@ fun MainScreen(
     fun ocr(uri: Uri, pdf: Boolean = false) {
         scope.launch {
             busy = if (pdf) "Распознаю PDF (до 5 страниц)…" else "Распознаю текст…"
+            ocrLive = ""
             val t = withContext(Dispatchers.Default) {
-                runCatching { if (pdf) Ocr.runPdf(ctx, uri) else Ocr.run(ctx, uri) }.getOrDefault("")
+                runCatching {
+                    if (pdf) Ocr.runPdf(ctx, uri, { busy = it }, { ocrLive = it }) else Ocr.run(ctx, uri) { busy = it }
+                }.getOrDefault("")
             }
             if (t.isBlank()) {
+                ocrLive = ""
                 busy = "Текст на фото не найден. Попробуйте снять ровнее и при хорошем свете."
             } else {
+                // распознанный текст сразу появляется в чате, решение идёт следом
                 send(t.trim())
             }
         }
@@ -355,8 +430,8 @@ fun MainScreen(
     }
 
     // новое сообщение или статус — прокручиваем вниз
-    LaunchedEffect(turns.size, busy) {
-        val n = turns.size + (if (busy.isNotEmpty()) 1 else 0)
+    LaunchedEffect(turns.size, busy, ocrLive.isNotEmpty()) {
+        val n = turns.size + (if (ocrLive.isNotEmpty()) 1 else 0) + (if (busy.isNotEmpty()) 1 else 0)
         if (n > 0) listState.animateScrollToItem(n - 1)
     }
 
@@ -370,7 +445,7 @@ fun MainScreen(
                 fontSize = 17.sp, color = FG, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Box(
-                Modifier.size(48.dp).clip(CircleShape).clickable { cs.newChat(); text = ""; busy = "" },
+                Modifier.size(48.dp).clip(CircleShape).clickable { cs.newChat(); text = ""; busy = ""; ocrLive = "" },
                 contentAlignment = Alignment.Center,
             ) { Text("+", fontSize = 28.sp, color = FG) }
             Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSettings), contentAlignment = Alignment.Center) {
@@ -416,7 +491,7 @@ fun MainScreen(
                 }
             }
             items(turns, key = { it.id }) { t ->
-                if (t.answer == null) {
+                if (t.answer == null && t.id !in pending) {
                     // разбор не хранится в чате: считаем по тексту (после перезапуска и после замены слова)
                     LaunchedEffect(t.id, t.input, t.stress, t.spell) {
                         val cur = analyses[t.id]
@@ -425,7 +500,12 @@ fun MainScreen(
                         }
                     }
                 }
-                TurnView(t, analyses[t.id]?.second) { from, to -> cs.replaceInput(t.id, from, to) }
+                TurnView(t, analyses[t.id]?.second, pending[t.id]) { from, to -> cs.replaceInput(t.id, from, to) }
+            }
+            if (ocrLive.isNotEmpty()) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.End) { UserBubble("ocr-live", ocrLive) }
+                }
             }
             if (busy.isNotEmpty()) {
                 item { Text(busy, color = MUTED, fontSize = 15.sp, modifier = Modifier.padding(vertical = 8.dp)) }
@@ -466,42 +546,50 @@ fun MainScreen(
     }
 }
 
-/** Список сохранённых чатов: открыть, удалить. */
+/** Боковая панель с чатами: выезжает слева не на весь экран, закрывается свайпом, нажатием на затемнение или «назад». */
 @Composable
-fun HistoryScreen(cs: ChatsState, onClose: () -> Unit) {
+fun ChatsDrawer(cs: ChatsState, onNew: () -> Unit, onOpen: (String) -> Unit) {
     var confirm by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("d MMM, HH:mm", Locale("ru")) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-            Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
-                Text("←", fontSize = 24.sp, color = FG)
+    ModalDrawerSheet(
+        modifier = Modifier.width(300.dp),
+        drawerContainerColor = SURF,
+        drawerContentColor = FG,
+        drawerTonalElevation = 0.dp,
+    ) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+            Text("Чаты", fontSize = 20.sp, color = FG, modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 12.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SURF2).clickable(onClick = onNew)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("+", fontSize = 22.sp, color = ACC)
+                Text("Новый чат", fontSize = 16.sp, color = FG, modifier = Modifier.padding(start = 12.dp))
             }
-            Text("Чаты", fontSize = 20.sp, color = FG, modifier = Modifier.padding(start = 8.dp).weight(1f))
-            Text(
-                "+ Новый чат", color = ACC, fontSize = 16.sp,
-                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { cs.newChat(); onClose() }.padding(horizontal = 12.dp, vertical = 10.dp),
-            )
-        }
-        if (cs.chats.isEmpty()) {
-            Text("Пока нет сохранённых чатов", color = MUTED, fontSize = 16.sp, modifier = Modifier.padding(top = 24.dp))
-        }
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(cs.chats.sortedByDescending { it.updated }, key = { it.id }) { c ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { cs.open(c.id); onClose() }
-                            .background(if (c.id == cs.currentId) SURF else Color.Transparent).padding(12.dp),
-                    ) {
-                        Text(c.title, color = FG, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${fmt.format(Date(c.updated))} · сообщений: ${c.turns.size}", color = MUTED, fontSize = 13.sp)
-                    }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(12.dp)).clickable {
-                            if (confirm == c.id) { cs.delete(c.id); confirm = null } else confirm = c.id
-                        }.padding(horizontal = 12.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(if (confirm == c.id) "Удалить?" else "🗑", color = if (confirm == c.id) RED_C else MUTED, fontSize = if (confirm == c.id) 15.sp else 20.sp)
+            Spacer(Modifier.height(8.dp))
+            if (cs.chats.isEmpty()) {
+                Text("Пока нет сохранённых чатов", color = MUTED, fontSize = 15.sp, modifier = Modifier.padding(start = 8.dp, top = 16.dp))
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                items(cs.chats.sortedByDescending { it.updated }, key = { it.id }) { c ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                .background(if (c.id == cs.currentId) SURF2 else Color.Transparent)
+                                .clickable { confirm = null; onOpen(c.id) }.padding(12.dp),
+                        ) {
+                            Text(c.title, color = FG, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${fmt.format(Date(c.updated))} · ${c.turns.size}", color = MUTED, fontSize = 12.sp)
+                        }
+                        Box(
+                            Modifier.clip(RoundedCornerShape(12.dp)).clickable {
+                                if (confirm == c.id) { cs.delete(c.id); confirm = null } else confirm = c.id
+                            }.padding(horizontal = 10.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(if (confirm == c.id) "Удалить?" else "🗑", color = if (confirm == c.id) RED_C else MUTED, fontSize = if (confirm == c.id) 14.sp else 18.sp)
+                        }
                     }
                 }
             }

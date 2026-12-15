@@ -88,6 +88,7 @@ object Solver {
     private var done = 0
     private var total = 0
     private var progress: ((Int, Int) -> Unit)? = null
+    private var part: ((String) -> Unit)? = null
     private val cache = HashMap<String, Gap>()
 
     private fun solveGap(token: String, ctx: String): Gap {
@@ -198,10 +199,12 @@ object Solver {
     private val ROW = Regex("(?m)^\\s*(\\d+)\\)\\s*(.+)$")
     private val NUM_LINE = Regex("^\\s*\\d+\\.?\\s*$")
 
-    fun run(text: String, online: Boolean = false, progress: ((Int, Int) -> Unit)? = null): Result? {
+    /** part вызывается по мере решения: в нём ответ, найденный на данный момент. */
+    fun run(text: String, online: Boolean = false, progress: ((Int, Int) -> Unit)? = null, part: ((String) -> Unit)? = null): Result? {
         cache.clear()
         this.online = online
         this.progress = progress
+        this.part = part
         done = 0
         total = Analyzer.gapTokens(text).size
         if (total == 0) return null
@@ -209,6 +212,7 @@ object Solver {
             rows(text) ?: fill(text)
         } finally {
             this.progress = null
+            this.part = null
         }
     }
 
@@ -276,6 +280,10 @@ object Solver {
                         },
                     )
                     .append('\n')
+                part?.let { cb ->
+                    val cur = (if (num == null) "Ответ: " else "$num. ") + good.joinToString(", ")
+                    cb((ans + cur).joinToString("\n"))
+                }
             }
             ans.add(if (num == null) "Ответ: " + (good.joinToString(", ").ifEmpty { "—" }) else "$num. " + (good.joinToString(", ").ifEmpty { "—" }))
         }
@@ -318,6 +326,7 @@ object Solver {
             }
             sb.append(line, last, line.length)
             lines.add(sb.toString().trim())
+            part?.invoke(lines.joinToString("\n"))
         }
         if (resolved == 0) return null
         val out = StringBuilder(lines.joinToString("\n"))

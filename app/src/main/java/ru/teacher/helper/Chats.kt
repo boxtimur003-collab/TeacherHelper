@@ -114,6 +114,15 @@ class ChatsState(private val ctx: Context) {
         persist()
     }
 
+    /** Дописывает готовый ответ к уже показанному сообщению. */
+    fun updateTurn(turnId: String, answer: String, details: String?) {
+        val i = chats.indexOfFirst { c -> c.turns.any { it.id == turnId } }
+        if (i < 0) return
+        val c = chats[i]
+        chats[i] = c.copy(turns = c.turns.map { if (it.id == turnId) it.copy(answer = answer, details = details) else it })
+        persist()
+    }
+
     /** Заменяет слово в сообщении (нажатие на вариант исправления) и сохраняет. */
     fun replaceInput(turnId: String, from: String, to: String) {
         val i = chats.indexOfFirst { c -> c.turns.any { it.id == turnId } }

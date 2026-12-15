@@ -30,8 +30,8 @@ object Agent {
     }
 
     /** Возвращает готовый ответ или null, если задания с пропусками в тексте не нашлось. */
-    fun solve(text: String, progress: ((Int, Int) -> Unit)? = null): Solver.Result? {
+    fun solve(text: String, progress: ((Int, Int) -> Unit)? = null, part: ((String) -> Unit)? = null): Solver.Result? {
         Web.reset(40)
-        return Solver.run(clean(text), online = true, progress = progress)
+        return Solver.run(clean(text), online = true, progress = progress, part = part)
     }
 }
