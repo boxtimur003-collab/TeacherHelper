@@ -1,0 +1,358 @@
+package ru.teacher.helper
+
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private val BG = Color(0xFF202126)
+private val SURF = Color(0xFF33353D)
+private val SURF2 = Color(0xFF3C3F48)
+private val FG = Color(0xFFE8EAED)
+private val MUTED = Color(0xFF9AA0A6)
+private val ACC = Color(0xFF8AB4F8)
+private val SEND = Color(0xFF3B4B8F)
+
+class Prefs(ctx: Context) {
+    private val p = ctx.getSharedPreferences("p", 0)
+    var repo: String
+        get() = p.getString("repo", null) ?: BuildConfig.DEFAULT_REPO
+        set(v) { p.edit().putString("repo", v).apply() }
+    var token: String
+        get() = p.getString("token", "") ?: ""
+        set(v) { p.edit().putString("token", v).apply() }
+    var auto: Boolean
+        get() = p.getBoolean("auto", true)
+        set(v) { p.edit().putBoolean("auto", v).apply() }
+    var stress: Boolean
+        get() = p.getBoolean("stress", true)
+        set(v) { p.edit().putBoolean("stress", v).apply() }
+    var spell: Boolean
+        get() = p.getBoolean("spell", true)
+        set(v) { p.edit().putBoolean("spell", v).apply() }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = ACC, background = BG, surface = BG, onSurface = FG, onBackground = FG,
+                    surfaceVariant = SURF, onSurfaceVariant = MUTED,
+                ),
+            ) { App() }
+        }
+    }
+}
+
+@Composable
+fun App() {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    var screen by remember { mutableStateOf(0) }
+    var ready by remember { mutableStateOf(Dict.ready) }
+    var upd by remember { mutableStateOf<UpdateInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { runCatching { Dict.init(ctx.applicationContext) } }
+        ready = Dict.ready
+    }
+    // Автопроверка при каждом заходе в приложение
+    LaunchedEffect(Unit) {
+        if (prefs.auto && prefs.repo.isNotBlank()) {
+            upd = withContext(Dispatchers.IO) {
+                runCatching { Updater.check(prefs.repo, prefs.token, BuildConfig.GIT_SHA) }.getOrNull()
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
+        if (screen == 0) {
+            MainScreen(prefs, ready, upd) { screen = 1 }
+        } else {
+            BackHandler { screen = 0 }
+            SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
+        }
+    }
+}
+
+@Composable
+fun Pill(label: String, color: Color = SURF2, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        Modifier.width(56.dp).height(44.dp).clip(RoundedCornerShape(22.dp))
+            .background(if (enabled) color else color.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, fontSize = 20.sp, color = FG) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(prefs: Prefs, ready: Boolean, upd: UpdateInfo?, onSettings: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<Analysis?>(null) }
+    var busy by remember { mutableStateOf("") }
+    var stress by remember { mutableStateOf(prefs.stress) }
+    var spell by remember { mutableStateOf(prefs.spell) }
+
+    fun analyze(t: String) {
+        scope.launch {
+            busy = "Проверяю…"
+            result = withContext(Dispatchers.Default) { Analyzer.run(t, stress, spell) }
+            busy = ""
+        }
+    }
+
+    fun ocr(uri: Uri) {
+        scope.launch {
+            busy = "Распознаю текст…"
+            val t = withContext(Dispatchers.Default) { runCatching { Ocr.run(ctx, uri) }.getOrDefault("") }
+            if (t.isBlank()) {
+                busy = "Текст на фото не найден. Попробуйте снять ровнее и при хорошем свете."
+            } else {
+                text = t.trim()
+                analyze(text)
+            }
+        }
+    }
+
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) ocr(uri)
+    }
+    val photoFile = remember { File(ctx.cacheDir, "shot.jpg") }
+    val shot = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) ocr(FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", photoFile))
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.size(48.dp))
+            Text("Помощник учителя", Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 17.sp, color = FG)
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSettings), contentAlignment = Alignment.Center) {
+                Text("⚙", fontSize = 22.sp, color = FG)
+                if (upd?.available == true) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(10.dp).size(10.dp).background(ACC, CircleShape))
+                }
+            }
+        }
+
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            if (upd?.available == true) {
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SURF).clickable(onClick = onSettings).padding(14.dp)) {
+                    Text("Доступна новая сборка. Нажмите, чтобы обновить.", color = ACC, fontSize = 15.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            val r = result
+            if (r == null) {
+                Spacer(Modifier.height(120.dp))
+                Text(
+                    if (ready) "Какой текст проверить?" else "Готовлю словари…\nПри первом запуске это займёт несколько секунд",
+                    Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 28.sp, lineHeight = 34.sp, color = FG,
+                )
+                if (ready) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Сфотографируйте задание или вставьте текст", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 15.sp, color = MUTED)
+                }
+            } else {
+                SelectionContainer { Text(r.text, fontSize = 20.sp, lineHeight = 32.sp, color = FG) }
+                Spacer(Modifier.height(16.dp))
+                if (spell) {
+                    if (r.errors.isEmpty()) {
+                        Text("Орфография: ошибок не найдено", color = MUTED, fontSize = 15.sp)
+                    } else {
+                        Text("Нет в словаре (красным):", color = MUTED, fontSize = 15.sp)
+                        r.errors.forEach { (w, s) ->
+                            Text("$w → ${if (s.isEmpty()) "вариантов нет" else s.joinToString(", ")}", color = FG, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (stress && r.ambiguous.isNotEmpty()) {
+                    Text("Ударение зависит от формы слова (синим):", color = MUTED, fontSize = 15.sp)
+                    r.ambiguous.forEach { (_, v) -> Text(v, color = FG, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp)) }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            if (busy.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(busy, color = MUTED, fontSize = 15.sp)
+            }
+        }
+
+        Column(
+            Modifier.padding(10.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(SURF).padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = stress, onClick = { stress = !stress; prefs.stress = stress }, label = { Text("Ударения") })
+                FilterChip(selected = spell, onClick = { spell = !spell; prefs.spell = spell }, label = { Text("Орфография") })
+            }
+            TextField(
+                value = text,
+                onValueChange = { text = it },
+                placeholder = { Text("Вставьте или введите текст", color = MUTED) },
+                modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                    focusedTextColor = FG, unfocusedTextColor = FG, cursorColor = ACC,
+                ),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Pill("+", enabled = ready) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                Spacer(Modifier.weight(1f))
+                Pill("📷", enabled = ready) {
+                    photoFile.delete(); photoFile.createNewFile()
+                    shot.launch(FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", photoFile))
+                }
+                Spacer(Modifier.width(6.dp))
+                Pill("➤", color = SEND, enabled = ready && text.isNotBlank()) { analyze(text) }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(prefs: Prefs, upd: UpdateInfo?, setUpd: (UpdateInfo?) -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var repo by remember { mutableStateOf(prefs.repo) }
+    var token by remember { mutableStateOf(prefs.token) }
+    var auto by remember { mutableStateOf(prefs.auto) }
+    var msg by remember { mutableStateOf("") }
+
+    fun check() {
+        scope.launch {
+            msg = "Проверяю…"
+            try {
+                val r = withContext(Dispatchers.IO) { Updater.check(repo.trim(), token.trim(), BuildConfig.GIT_SHA) }
+                setUpd(r)
+                msg = if (r.available) "Найдена новая сборка" else if (r.building) "Новые коммиты есть, сборка ещё идёт" else "У вас последняя версия"
+            } catch (e: Exception) {
+                msg = "Ошибка: ${e.message}. Проверьте имя репозитория и интернет."
+            }
+        }
+    }
+
+    fun install(info: UpdateInfo) {
+        val url = info.assetUrl ?: return
+        scope.launch {
+            try {
+                msg = "Скачиваю… 0%"
+                val f = withContext(Dispatchers.IO) { Updater.download(ctx, url, token.trim()) { msg = "Скачиваю… $it%" } }
+                msg = if (Updater.install(ctx, f)) "" else "Разрешите установку из этого приложения и нажмите кнопку ещё раз"
+            } catch (e: Exception) {
+                msg = "Ошибка: ${e.message}"
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+                Text("←", fontSize = 24.sp, color = FG)
+            }
+            Text("Настройки", fontSize = 20.sp, color = FG, modifier = Modifier.padding(start = 8.dp))
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Автообновление", fontSize = 17.sp, color = FG)
+                Text("Проверять новые коммиты при каждом входе", fontSize = 13.sp, color = MUTED)
+            }
+            Switch(checked = auto, onCheckedChange = { auto = it; prefs.auto = it })
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = repo, onValueChange = { repo = it; prefs.repo = it.trim() },
+            label = { Text("Репозиторий (владелец/имя)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = token, onValueChange = { token = it; prefs.token = it.trim() },
+            label = { Text("Токен GitHub (только для закрытого репозитория)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("Установлена сборка: ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA.take(7)})", color = MUTED, fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { check() }, enabled = repo.isNotBlank()) { Text("Проверить сейчас") }
+            if (upd?.available == true) Button(onClick = { install(upd) }) { Text("Обновить") }
+        }
+        if (msg.isNotEmpty()) Text(msg, color = ACC, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+
+        if (upd != null) {
+            Spacer(Modifier.height(16.dp))
+            Text("Коммиты", fontSize = 17.sp, color = FG)
+            upd.commits.forEachIndexed { i, c ->
+                val fresh = i < upd.newCount
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    Text(c.msg, color = if (fresh) ACC else FG, fontSize = 15.sp)
+                    Text("${c.sha.take(7)} · ${c.date}${if (fresh) " · новый" else if (c.sha == BuildConfig.GIT_SHA) " · у вас" else ""}", color = MUTED, fontSize = 12.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
