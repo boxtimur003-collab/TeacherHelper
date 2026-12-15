@@ -26,14 +26,22 @@ object Agent {
 
 Если слово сомнительное или редкое, проверь его поиском в интернете, предпочитая gramota.ru (не больше 6 поисков за ответ, только для действительно спорных слов).
 
+Это может быть продолжение диалога: учитывай предыдущие сообщения (например, «а теперь следующее задание» или уточнение).
+
 Формат ответа — строго внутри тегов <ответ>…</ответ>, без пояснений, правил и вступлений:
 • Задание «Укажите варианты ответов, в которых во всех словах одного ряда пропущена одна и та же буква»: «Ответ: 1, 3, 4». Если в тексте несколько заданий с номерами, по одной строке на задание: «21. 1, 3».
 • Задание «Вставьте пропущенные буквы»: слова с вставленными буквами в том же порядке и с той же нумерацией и разбивкой на строки, без объяснений.
 • Если не хватает данных — одна короткая строка с причиной.
 """.trim()
 
-    fun solve(apiKey: String, model: String, text: String): String {
-        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", text.take(30000)))
+    /** history — предыдущие пары «сообщение → ответ» этого чата: агент продолжает диалог, а не начинает заново. */
+    fun solve(apiKey: String, model: String, history: List<Pair<String, String>>, text: String): String {
+        val messages = JSONArray()
+        for ((u, a) in history) {
+            messages.put(JSONObject().put("role", "user").put("content", u.take(8000)))
+            messages.put(JSONObject().put("role", "assistant").put("content", "<ответ>${a.take(8000)}</ответ>"))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", text.take(30000)))
         var out = ""
         for (round in 0 until 5) {
             val body = JSONObject()
