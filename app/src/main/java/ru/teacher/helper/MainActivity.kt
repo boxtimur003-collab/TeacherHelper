@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,12 +110,6 @@ class Prefs(ctx: Context) {
     var agent: Boolean
         get() = p.getBoolean("agent", false)
         set(v) { p.edit().putBoolean("agent", v).apply() }
-    var apiKey: String
-        get() = p.getString("apiKey", "") ?: ""
-        set(v) { p.edit().putString("apiKey", v).apply() }
-    var model: String
-        get() = p.getString("model", null) ?: Agent.DEFAULT_MODEL
-        set(v) { p.edit().putString("model", v).apply() }
 }
 
 class MainActivity : ComponentActivity() {
@@ -299,35 +294,26 @@ fun MainScreen(
             working = true
             val id = UUID.randomUUID().toString()
             val ts = System.currentTimeMillis()
-            if (agent) {
-                if (prefs.apiKey.isBlank()) {
-                    busy = "Для ИИ-агента укажите ключ Anthropic API: ⚙ → Настройки"
-                    working = false
-                    return@launch
-                }
-                busy = "ИИ-агент решает… (может занять до минуты)"
-                val hist = cs.current?.turns?.filter { it.answer != null }?.takeLast(6)?.map { it.input to it.answer!! } ?: emptyList()
-                val r = withContext(Dispatchers.IO) { runCatching { Agent.solve(prefs.apiKey, prefs.model, hist, t) } }
-                val ans = r.getOrNull()
-                if (ans == null) {
-                    busy = "Ошибка ИИ-агента: ${r.exceptionOrNull()?.message ?: "нет ответа"}"
+            // «Ответ» — офлайн-решатель; «ИИ-агент» — то же плюс очистка текста от шума и сверка спорных слов по интернету
+            busy = if (agent) "Агент ищет задание и решает…" else if (solve) "Решаю…" else "Проверяю…"
+            val progress: (Int, Int) -> Unit = { d, n -> busy = (if (agent) "Агент решает… " else "Решаю… ") + "$d из $n" }
+            val r = withContext(Dispatchers.Default) {
+                if (agent) {
+                    val sol = Agent.solve(t, progress)
+                    if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details)
+                    else Analyzer.run(t, stress, spell, false)
                 } else {
-                    cs.add(Turn(id, t, ans, null, stress, spell, ts))
-                    text = ""
-                    busy = ""
+                    Analyzer.run(t, stress, spell, solve)
                 }
-            } else {
-                busy = if (solve) "Решаю…" else "Проверяю…"
-                val r = withContext(Dispatchers.Default) { Analyzer.run(t, stress, spell, solve) }
-                if (r.answer != null) {
-                    cs.add(Turn(id, t, r.answer, r.details, stress, spell, ts))
-                } else {
-                    analyses[id] = t to r
-                    cs.add(Turn(id, t, null, null, stress, spell, ts))
-                }
-                text = ""
-                busy = ""
             }
+            if (r.answer != null) {
+                cs.add(Turn(id, t, r.answer, r.details, stress, spell, ts))
+            } else {
+                analyses[id] = t to r
+                cs.add(Turn(id, t, null, null, stress, spell, ts))
+            }
+            text = ""
+            busy = ""
             working = false
         }
     }
@@ -530,8 +516,6 @@ fun SettingsScreen(prefs: Prefs, upd: UpdateInfo?, setUpd: (UpdateInfo?) -> Unit
     var repo by remember { mutableStateOf(prefs.repo) }
     var token by remember { mutableStateOf(prefs.token) }
     var auto by remember { mutableStateOf(prefs.auto) }
-    var apiKey by remember { mutableStateOf(prefs.apiKey) }
-    var model by remember { mutableStateOf(prefs.model) }
     var msg by remember { mutableStateOf("") }
 
     fun check() {
@@ -567,21 +551,6 @@ fun SettingsScreen(prefs: Prefs, upd: UpdateInfo?, setUpd: (UpdateInfo?) -> Unit
             }
             Text("Настройки", fontSize = 20.sp, color = FG, modifier = Modifier.padding(start = 8.dp))
         }
-
-        Text("ИИ-агент", fontSize = 17.sp, color = FG)
-        Text("Сам находит задание в тексте, проверяет сомнительные слова в интернете (gramota.ru) и выводит только ответ. Включается кнопкой «ИИ-агент» на главном экране.", fontSize = 13.sp, color = MUTED)
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = apiKey, onValueChange = { apiKey = it; prefs.apiKey = it.trim() },
-            label = { Text("Ключ Anthropic API (sk-ant-…)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = model, onValueChange = { model = it; prefs.model = it.trim() },
-            label = { Text("Модель") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        )
-        Text("Ключ хранится только на этом телефоне и отправляется только на api.anthropic.com.", fontSize = 12.sp, color = MUTED, modifier = Modifier.padding(top = 4.dp))
-        Spacer(Modifier.height(16.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

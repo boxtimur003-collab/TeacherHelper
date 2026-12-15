@@ -55,7 +55,6 @@ object Analyzer {
 
     /** Определяет, шаблон ли это: «к.рта», «в..сна», «з_мля». Возвращает тип или null. */
     private fun patternKind(core: String): Kind? {
-        if ('-' in core) return null
         if (core.none { isGap(it) }) return null
         val letters = core.count { isLetter(it) }
         if (letters < 2) return null

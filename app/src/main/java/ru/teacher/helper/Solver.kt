@@ -1,8 +1,8 @@
 package ru.teacher.helper
 
 /**
- * Решает задания с пропущенными буквами офлайн: определяет букву по словарю и правилам
- * (з/с, ы/и после приставок и т.п.) и выдаёт только готовый ответ.
+ * Решает задания с пропущенными буквами: определяет букву по словарю и правилам
+ * (з/с, ы/и, ъ/ь, пре-/при- по смыслу) и выдаёт только готовый ответ.
  *
  * Два вида заданий:
  *  1) «Укажите варианты ответов, в которых во всех словах одного ряда пропущена одна и та же буква» — ряды «1) … 2) …»;
@@ -11,7 +11,7 @@ package ru.teacher.helper
 object Solver {
     class Result(val answer: String, val details: String)
 
-    private class Gap(val token: String, val letters: String?, val word: String?, val sure: Boolean)
+    private class Gap(val token: String, val letters: String?, val word: String?, val sure: Boolean, val note: String? = null)
 
     private const val VOICELESS = "кпстфхцчшщ"
 
@@ -19,22 +19,8 @@ object Solver {
     private val KEEP_I = listOf(
         "меж", "сверх", "контр", "транс", "пост", "суб", "дез", "супер", "пан", "анти", "архи",
         "ультра", "гипер", "интер", "экс", "нео", "псевдо", "противо", "де", "дис",
+        "двух", "трёх", "четырёх", // числительные-приставки: двухимпульсный, трёхинструментный
     )
-
-    private val cache = HashMap<String, Gap>()
-
-    private fun solveGap(token: String): Gap = cache.getOrPut(token) {
-        val (pat, cands) = Analyzer.searchGap(token, 400)
-        if (cands.isEmpty()) return@getOrPut byRules(token)
-        val qs = pat.indices.filter { pat[it] == '?' }
-        val groups = LinkedHashMap<String, MutableList<String>>()
-        for (w in cands) groups.getOrPut(qs.map { w[it] }.joinToString("")) { ArrayList() }.add(w)
-        val pre = pat.substring(0, qs.first())
-        val post = pat.substring(qs.last() + 1)
-        val (letters, sure) = decide(groups, pre, post)
-        val list = groups[letters]!!
-        Gap(token, letters, list.firstOrNull { Dict.isCommon(it) } ?: list.first(), sure)
-    }
 
     // приставки на согласную, после которых и → ы (кроме KEEP_I)
     private val CONS_PREFIXES = listOf(
@@ -44,24 +30,114 @@ object Solver {
     private val Z_S_STEMS = listOf("бе", "ра", "чере", "чре", "во", "ни")
     private const val NOT_CONS = "аеёиоуыэюяьъй"
 
-    /** Запасной путь, когда слова нет в словаре: определяем букву по правилу приставки. */
-    private fun byRules(token: String): Gap {
-        val unknown = Gap(token, null, null, false)
-        val m = Regex("^([А-Яа-яЁё]*)[._…]+([А-Яа-яЁё]+)$").find(token) ?: return unknown
-        val pre = m.groupValues[1].lowercase()
-        val post = m.groupValues[2].lowercase()
-        if (pre.isEmpty() || post.isEmpty()) return unknown
-        // з/с в приставках бе(з/с)-, ра(з/с)-, во(з/с)-, и(з/с)-, ни(з/с)-, чере(з/с)-, чре(з/с)-
-        if (Z_S_STEMS.any { pre.endsWith(it) } || pre == "и") {
-            val l = if (post[0] in VOICELESS) "с" else "з"
-            return Gap(token, l, pre + l + post, true)
+    // ---------- пре-/при-: слова, где смысл решает, подсказка берётся из контекста (скобки, соседние слова) ----------
+    private class Par(val stems: List<String>, val pre: List<String>, val pri: List<String>)
+
+    private val PARS = listOf(
+        Par(
+            listOf("ступ"),
+            pre = listOf("закон", "правил", "черт", "грани", "границ", "запрет", "норм", "предел", "традиц", "устав"),
+            pri = listOf("к делу", "к работ", "к занят", "к выполн", "к обязан", "к решен", "к уч", "к дел", "болезн", "боли", "приступ"),
+        ),
+        Par(
+            listOf("клон"),
+            pre = listOf("знам", "колен", "колён", "перед"),
+            pri = listOf("ухо", "ветв", "подушк"),
+        ),
+        Par(
+            listOf("дать", "дава", "дан", "дал", "даёт", "дав"),
+            pre = listOf("друг", "родин", "товарищ", "идеал", "земл", "забвен", "огн", "суд", "гласн", "анафем", "принцип", "доверi", "семейн", "народн", "старин", "легенд", "преданий"),
+            pri = listOf("значени", "форм", "вид", "смысл", "оттенок", "уверенност", "важност", "красот", "блеск", "вес", "характер"),
+        ),
+        Par(
+            listOf("быва", "быть", "был"),
+            pre = listOf("настроени", "замешательств", "недоумени", "растерянност", "здравии", "покое", "безвестност", "в тени"),
+            pri = listOf("поезд", "вокзал", "город", "порт", "станци", "воды", "вода", "делегаци", "самол", "москв", "на место"),
+        ),
+        Par(
+            listOf("зира", "зре"),
+            pre = listOf("враг", "трус", "предател", "опасност", "смерть", "слабост"),
+            pri = listOf("бедн", "сирот", "стар", "немощ", "нищи", "убог"),
+        ),
+        Par(
+            listOf("емник", "ёмник"),
+            pre = listOf("на посту", "наслед", "руковод", "власти", "престол", "директор"),
+            pri = listOf("радио", "телевиз", "сигнал", "устройств", "антенн"),
+        ),
+    )
+
+    /** Выбор е/и по подсказкам из контекста; null — подсказок нет или они равны. */
+    private fun paronym(groups: Map<String, List<String>>, gapIdx: Int, ctx: String): String? {
+        val e = groups["е"]?.firstOrNull() ?: return null
+        if (groups["и"] == null) return null
+        if (gapIdx + 1 > e.length) return null
+        val stem = e.substring(gapIdx + 1)
+        val par = PARS.firstOrNull { p -> p.stems.any { stem.startsWith(it) } } ?: return null
+        val c = ctx.lowercase()
+        val a = par.pre.count { c.contains(it) }
+        val b = par.pri.count { c.contains(it) }
+        return when {
+            a > b -> "е"
+            b > a -> "и"
+            else -> null
         }
-        // ы/и после приставки на согласную перед корнем на и-: «подытог», но «межинститутский»
-        if (post[0] !in NOT_CONS && CONS_PREFIXES.any { pre.endsWith(it) }) {
-            val l = if (KEEP_I.any { pre.endsWith(it) }) "и" else "ы"
-            return Gap(token, l, pre + l + post, true)
+    }
+
+    // ---------- состояние запуска ----------
+    private var online = false
+    private var done = 0
+    private var total = 0
+    private var progress: ((Int, Int) -> Unit)? = null
+    private val cache = HashMap<String, Gap>()
+
+    private fun solveGap(token: String, ctx: String): Gap {
+        val key = "$token|$ctx"
+        cache[key]?.let { return it }
+        val g = compute(token, ctx)
+        cache[key] = g
+        done++
+        progress?.invoke(done, total)
+        return g
+    }
+
+    // устойчивые выражения, где слово нельзя определить по словарю: (контекст, шаблон, слово)
+    private val IDIOMS = listOf(Triple("видно ни", "ги", "зги"))
+
+    private fun compute(token: String, ctx: String): Gap {
+        for ((c, tail, w) in IDIOMS) {
+            if (ctx.lowercase().contains(c) && token.lowercase().endsWith(tail) && token.length <= tail.length + 3) {
+                return Gap(token, w.substring(0, w.length - tail.length), w, true, "устойчивое выражение")
+            }
         }
-        return unknown
+        val (pat, cands) = Analyzer.searchGap(token, 400)
+        if (cands.isEmpty()) {
+            val r = byRules(token)
+            if (r.letters != null) return r
+            return viaWeb(token) ?: r
+        }
+        val qs = pat.indices.filter { pat[it] == '?' }
+        val groups = LinkedHashMap<String, MutableList<String>>()
+        for (w in cands) groups.getOrPut(qs.map { w[it] }.joinToString("")) { ArrayList() }.add(w)
+        val pre = pat.substring(0, qs.first())
+        val post = pat.substring(qs.last() + 1)
+        val (letters, sure) = decide(groups, pre, post)
+        fun gap(l: String, s: Boolean, note: String? = null): Gap {
+            val list = groups[l]!!
+            return Gap(token, l, list.firstOrNull { Dict.isCommon(it) } ?: list.first(), s, note)
+        }
+        if (sure) return gap(letters, true)
+        // 1) по смыслу (приступить к делу / преступить закон)
+        paronym(groups, qs.first(), ctx)?.let { return gap(it, true, "по смыслу") }
+        // 2) по интернету: какой из вариантов есть в словаре
+        if (online) {
+            val pool = groups.filter { e -> e.value.any { Dict.isCommon(it) } }.ifEmpty { groups }
+            val ok = pool.keys.filter { l ->
+                val list = groups[l]!!
+                Web.exists(list.firstOrNull { Dict.isCommon(it) } ?: list.first()) == true
+            }
+            if (ok.size == 1) return gap(ok[0], true, "проверено по интернету")
+        }
+        return gap(letters, false)
     }
 
     private fun decide(groups: Map<String, List<String>>, pre: String, post: String): Pair<String, Boolean> {
@@ -84,18 +160,75 @@ object Solver {
         return best.key to false
     }
 
+    /** Запасной путь, когда слова нет в словаре: определяем букву по правилу приставки. */
+    private fun byRules(token: String): Gap {
+        val unknown = Gap(token, null, null, false)
+        val m = Regex("^([А-Яа-яЁё]*)[._…]+([А-Яа-яЁё-]+)$").find(token) ?: return unknown
+        val pre = m.groupValues[1].lowercase()
+        val post = m.groupValues[2].lowercase()
+        if (pre.isEmpty() || post.isEmpty()) return unknown
+        // з/с в приставках бе(з/с)-, ра(з/с)-, во(з/с)-, и(з/с)-, ни(з/с)-, чере(з/с)-, чре(з/с)-
+        if (Z_S_STEMS.any { pre.endsWith(it) } || pre == "и") {
+            val l = if (post[0] in VOICELESS) "с" else "з"
+            return Gap(token, l, pre + l + post, true, "по правилу")
+        }
+        // ы/и после приставки на согласную перед корнем на и-: «подытог», но «межинститутский»
+        if (post[0] !in NOT_CONS && CONS_PREFIXES.any { pre.endsWith(it) }) {
+            val l = if (KEEP_I.any { pre.endsWith(it) }) "и" else "ы"
+            return Gap(token, l, pre + l + post, true, "по правилу")
+        }
+        return unknown
+    }
+
+    /** Слова нет в локальном словаре и правило не сработало: перебираем буквы и спрашиваем интернет, какое слово существует. */
+    private fun viaWeb(token: String): Gap? {
+        if (!online) return null
+        val m = Regex("^([А-Яа-яЁё]*)[._…]+([А-Яа-яЁё-]*)$").find(token) ?: return null
+        val pre = m.groupValues[1].lowercase()
+        val post = m.groupValues[2].lowercase()
+        val hits = ArrayList<String>()
+        for (l in "аеиоуыъьзс") {
+            if (Web.exists(pre + l + post) == true) hits.add(l.toString())
+        }
+        if (hits.size != 1) return null
+        return Gap(token, hits[0], pre + hits[0] + post, true, "проверено по интернету")
+    }
+
     private val HEAD = Regex("(?m)^\\s*(\\d{1,3})\\.\\s+(?=Укажите)")
     private val ROW = Regex("(?m)^\\s*(\\d+)\\)\\s*(.+)$")
     private val NUM_LINE = Regex("^\\s*\\d+\\.?\\s*$")
 
-    fun run(text: String): Result? {
+    fun run(text: String, online: Boolean = false, progress: ((Int, Int) -> Unit)? = null): Result? {
         cache.clear()
-        if (Analyzer.gapTokens(text).isEmpty()) return null
-        rows(text)?.let { return it }
-        return fill(text)
+        this.online = online
+        this.progress = progress
+        done = 0
+        total = Analyzer.gapTokens(text).size
+        if (total == 0) return null
+        return try {
+            rows(text) ?: fill(text)
+        } finally {
+            this.progress = null
+        }
     }
 
     // ---------- ряды «1) …, …, …» ----------
+
+    /** Границы слов в ряду: запятые на верхнем уровне (не внутри скобок) разделяют слова, скобки с пояснением остаются при слове. */
+    private fun items(row: String): List<IntRange> {
+        val res = ArrayList<IntRange>()
+        var depth = 0
+        var start = 0
+        for (i in row.indices) {
+            when (row[i]) {
+                '(' -> depth++
+                ')' -> if (depth > 0) depth--
+                ',' -> if (depth == 0) { res.add(start until i); start = i + 1 }
+            }
+        }
+        res.add(start until row.length)
+        return res
+    }
 
     private fun rows(text: String): Result? {
         val heads = HEAD.findAll(text).toList()
@@ -117,10 +250,15 @@ object Solver {
             val differ = Regex("(?i)разн(ые|ая)\\s+букв").containsMatchIn(sec)
             val good = ArrayList<String>()
             for (r in rows) {
-                val toks = Analyzer.gapTokens(r.groupValues[2])
+                val rowText = r.groupValues[2]
+                val toks = Analyzer.gapTokens(rowText)
                 if (toks.size < 2) continue
                 any = true
-                val gaps = toks.map { solveGap(it.third) }
+                val parts = items(rowText)
+                val gaps = toks.map { (s, _, t) ->
+                    val ctx = parts.firstOrNull { s in it }?.let { rowText.substring(it.first, it.last + 1) } ?: rowText
+                    solveGap(t, ctx)
+                }
                 val known = gaps.filter { it.letters != null }
                 val set = known.map { it.letters!! }.toSet()
                 val unknown = gaps.size - known.size
@@ -131,15 +269,21 @@ object Solver {
                 if (unsure.isNotEmpty() && (set.size <= 1 || unknown > 0)) {
                     doubt.add("${num?.let { "$it: " } ?: ""}${r.groupValues[1]}) ${unsure.joinToString(", ")}")
                 }
-                det.append(num?.let { "$it." + " " } ?: "").append(r.groupValues[1]).append(") ")
-                    .append(gaps.joinToString(", ") { g -> if (g.letters == null) "${g.token} → ?" else "${g.word} (${g.letters})" })
+                det.append(num?.let { "$it. " } ?: "").append(r.groupValues[1]).append(") ")
+                    .append(
+                        gaps.joinToString(", ") { g ->
+                            if (g.letters == null) "${g.token} → ?" else "${g.word} (${g.letters})${g.note?.let { " — $it" } ?: ""}"
+                        },
+                    )
                     .append('\n')
             }
             ans.add(if (num == null) "Ответ: " + (good.joinToString(", ").ifEmpty { "—" }) else "$num. " + (good.joinToString(", ").ifEmpty { "—" }))
         }
         if (!any) return null
         val out = StringBuilder(ans.joinToString("\n"))
-        if (doubt.isNotEmpty()) out.append("\n\nСпорные слова (проверьте или включите ИИ-агента): ").append(doubt.joinToString("; "))
+        if (doubt.isNotEmpty()) {
+            out.append("\n\nСпорные слова (проверьте на gramota.ru): ").append(doubt.joinToString("; "))
+        }
         return Result(out.toString(), det.toString().trim())
     }
 
@@ -160,10 +304,10 @@ object Solver {
             var last = 0
             for ((s, e, t) in toks) {
                 sb.append(line, last, s)
-                val g = solveGap(t)
+                val g = solveGap(t, line)
                 if (g.word != null) {
                     sb.append(Analyzer.caseLike(t, g.word))
-                    det[t] = "${g.word} (${g.letters})${if (g.sure) "" else " — не уверен"}"
+                    det[t] = "${g.word} (${g.letters})${g.note?.let { " — $it" } ?: ""}${if (g.sure) "" else " — не уверен"}"
                     resolved++
                     if (!g.sure) unresolved.add(t)
                 } else {
@@ -177,7 +321,9 @@ object Solver {
         }
         if (resolved == 0) return null
         val out = StringBuilder(lines.joinToString("\n"))
-        if (unresolved.isNotEmpty()) out.append("\n\nНе удалось определить уверенно: ").append(unresolved.joinToString(", ")).append(" — включите ИИ-агента.")
+        if (unresolved.isNotEmpty()) {
+            out.append("\n\nНе удалось определить уверенно (проверьте на gramota.ru): ").append(unresolved.joinToString(", "))
+        }
         return Result(out.toString(), det.entries.joinToString("\n") { "${it.key} → ${it.value}" })
     }
 }
