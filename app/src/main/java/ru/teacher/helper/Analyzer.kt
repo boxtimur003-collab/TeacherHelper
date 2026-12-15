@@ -16,6 +16,10 @@ data class Analysis(
     val ambiguous: List<Pair<String, String>>,
     /** Слова с пропущенными буквами («к.рта», «в…сна», «з_мля») и подобранные для них слова. */
     val patterns: List<Pair<String, List<Sug>>> = emptyList(),
+    /** Готовый ответ (режим «Ответ» или ИИ-агент): показывается вместо разбора. */
+    val answer: String? = null,
+    /** Разбор к ответу: слово → буква. */
+    val details: String? = null,
 )
 
 /** Ставит ударения, находит орфографические ошибки и подбирает слова по шаблону с пропущенными буквами. */
@@ -75,16 +79,23 @@ object Analyzer {
     private fun tokenize(text: String): List<Tok> {
         val res = ArrayList<Tok>()
         for (m in RUN.findAll(text)) {
-            var a = m.range.first
+            val origA = m.range.first
+            var a = origA
             var b = m.range.last + 1
             // точки и многоточие по краям — это обычная пунктуация; по краям пропуском считается только «_»
             while (a < b && (text[a] == '.' || text[a] == '…')) a++
             while (b > a && (text[b - 1] == '.' || text[b - 1] == '…')) b--
             if (a >= b) continue
             val core = text.substring(a, b)
-            val k = patternKind(core)
+            var k = patternKind(core)
+            var start = a
+            // «..дравница», «…доровье»: пропуск в начале слова (два знака и больше, либо многоточие)
+            val lead = text.substring(origA, a)
+            if (k == null && lead.isNotEmpty() && (lead.length >= 2 || lead.contains('…'))) {
+                if (patternKind(lead + core) != null) { k = Kind.WEAK; start = origA }
+            }
             if (k != null) {
-                res.add(Tok(a, b, k))
+                res.add(Tok(start, b, k))
             } else {
                 for (w in WORD.findAll(core)) res.add(Tok(a + w.range.first, a + w.range.last + 1, Kind.WORD))
             }
@@ -93,7 +104,10 @@ object Analyzer {
     }
 
     /** Подбирает слова под шаблон: каждый пропуск — одна буква; если не нашлось, то каждый знак пропуска — отдельная буква. */
-    private fun findPattern(core: String): List<String> {
+    private fun findPattern(core: String): List<String> = searchGap(core, 16).second
+
+    /** Возвращает использованный шаблон (с '?' на месте пропусков) и найденные слова. */
+    fun searchGap(core: String, max: Int): Pair<String, List<String>> {
         val one = StringBuilder()
         val each = StringBuilder()
         var i = 0
@@ -109,10 +123,18 @@ object Analyzer {
                 one.append(c); each.append(c); i++
             }
         }
-        val r = Dict.matchPattern(one.toString())
-        if (r.isNotEmpty() || each.toString() == one.toString() || each.count { it == '?' } > 4) return r
-        return Dict.matchPattern(each.toString())
+        val r = Dict.matchPattern(one.toString(), max)
+        if (r.isNotEmpty() || each.toString() == one.toString() || each.count { it == '?' } > 4) return one.toString() to r
+        return each.toString() to Dict.matchPattern(each.toString(), max)
     }
+
+    /** Слова с пропусками: (начало, конец, текст) — только те, для которых нашёлся хотя бы один вариант. */
+    fun gapTokens(text: String): List<Triple<Int, Int, String>> =
+        tokenize(text).filter { it.kind != Kind.WORD }.map { Triple(it.start, it.end, text.substring(it.start, it.end)) }
+
+    fun caseLike(orig: String, cand: String): String = matchCase(orig, cand)
+
+    fun answerOnly(text: String, answer: String) = Analysis(AnnotatedString(text), emptyList(), emptyList(), emptyList(), answer, null)
 
     private fun matchCase(orig: String, cand: String): String {
         val letters = orig.filter { isLetter(it) }
@@ -132,7 +154,11 @@ object Analyzer {
         Sug(w, label)
     }
 
-    fun run(text: String, doStress: Boolean, doSpell: Boolean): Analysis {
+    fun run(text: String, doStress: Boolean, doSpell: Boolean, doSolve: Boolean = false): Analysis {
+        if (doSolve) {
+            val r = Solver.run(text)
+            if (r != null) return Analysis(AnnotatedString(text), emptyList(), emptyList(), emptyList(), r.answer, r.details)
+        }
         val errs = LinkedHashMap<String, List<Sug>>()
         val amb = LinkedHashMap<String, String>()
         val pats = LinkedHashMap<String, List<Sug>>()

@@ -184,6 +184,9 @@ object Dict {
             .map { s -> parts.mapIndexed { i, p -> if (i == bad) s else p }.joinToString("-") }
     }
 
+    /** Слово есть в словаре ударений (обычная, не редкая лексика). */
+    fun isCommon(word: String): Boolean = stress.contains(word.lowercase(RU))
+
     /** Подбор слов по шаблону: '?' — одна пропущенная буква, например «к?рта» → карта, корта, курта. */
     fun matchPattern(pattern: String, max: Int = 16): List<String> = Suggester.matchPattern(words, stress, pattern, max)
 

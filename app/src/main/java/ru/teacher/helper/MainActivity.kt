@@ -92,6 +92,18 @@ class Prefs(ctx: Context) {
     var spell: Boolean
         get() = p.getBoolean("spell", true)
         set(v) { p.edit().putBoolean("spell", v).apply() }
+    var solve: Boolean
+        get() = p.getBoolean("solve", true)
+        set(v) { p.edit().putBoolean("solve", v).apply() }
+    var agent: Boolean
+        get() = p.getBoolean("agent", false)
+        set(v) { p.edit().putBoolean("agent", v).apply() }
+    var apiKey: String
+        get() = p.getString("apiKey", "") ?: ""
+        set(v) { p.edit().putString("apiKey", v).apply() }
+    var model: String
+        get() = p.getString("model", null) ?: Agent.DEFAULT_MODEL
+        set(v) { p.edit().putString("model", v).apply() }
 }
 
 class MainActivity : ComponentActivity() {
@@ -181,7 +193,7 @@ fun SugList(items: List<Pair<String, List<Sug>>>, color: Color, onPick: (String,
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: UpdateInfo?, onSettings: () -> Unit) {
     val ctx = LocalContext.current
@@ -191,11 +203,31 @@ fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: Update
     var busy by remember { mutableStateOf("") }
     var stress by remember { mutableStateOf(prefs.stress) }
     var spell by remember { mutableStateOf(prefs.spell) }
+    var solve by remember { mutableStateOf(prefs.solve) }
+    var agent by remember { mutableStateOf(prefs.agent) }
+    var showDetails by remember { mutableStateOf(false) }
 
     fun analyze(t: String) {
         scope.launch {
-            busy = "Проверяю…"
-            result = withContext(Dispatchers.Default) { Analyzer.run(t, stress, spell) }
+            showDetails = false
+            if (agent) {
+                if (prefs.apiKey.isBlank()) {
+                    busy = "Для ИИ-агента укажите ключ Anthropic API: ⚙ → Настройки"
+                    return@launch
+                }
+                busy = "ИИ-агент решает… (может занять до минуты)"
+                val r = withContext(Dispatchers.IO) { runCatching { Agent.solve(prefs.apiKey, prefs.model, t) } }
+                val ans = r.getOrNull()
+                if (ans == null) {
+                    busy = "Ошибка ИИ-агента: ${r.exceptionOrNull()?.message ?: "нет ответа"}"
+                } else {
+                    result = Analyzer.answerOnly(t, ans)
+                    busy = ""
+                }
+                return@launch
+            }
+            busy = if (solve) "Решаю…" else "Проверяю…"
+            result = withContext(Dispatchers.Default) { Analyzer.run(t, stress, spell, solve) }
             busy = ""
         }
     }
@@ -281,6 +313,18 @@ fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: Update
                     Spacer(Modifier.height(10.dp))
                     Text("Сфотографируйте задание, прикрепите файл или вставьте текст", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 15.sp, color = MUTED)
                 }
+            } else if (r.answer != null) {
+                // только готовый ответ; разбор — по нажатию
+                SelectionContainer { Text(r.answer, fontSize = 24.sp, lineHeight = 34.sp, color = FG) }
+                if (!r.details.isNullOrBlank()) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        if (showDetails) "Скрыть разбор" else "Показать разбор", color = ACC, fontSize = 15.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showDetails = !showDetails }.padding(vertical = 6.dp),
+                    )
+                    if (showDetails) SelectionContainer { Text(r.details, fontSize = 15.sp, lineHeight = 22.sp, color = MUTED) }
+                }
+                Spacer(Modifier.height(16.dp))
             } else {
                 SelectionContainer { Text(r.text, fontSize = 20.sp, lineHeight = 32.sp, color = FG) }
                 Spacer(Modifier.height(16.dp))
@@ -313,9 +357,11 @@ fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: Update
         Column(
             Modifier.padding(10.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(SURF).padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = stress, onClick = { stress = !stress; prefs.stress = stress }, label = { Text("Ударения") })
                 FilterChip(selected = spell, onClick = { spell = !spell; prefs.spell = spell }, label = { Text("Орфография") })
+                FilterChip(selected = solve, onClick = { solve = !solve; prefs.solve = solve }, label = { Text("Ответ") })
+                FilterChip(selected = agent, onClick = { agent = !agent; prefs.agent = agent }, label = { Text("ИИ-агент") })
             }
             TextField(
                 value = text,
@@ -349,6 +395,8 @@ fun SettingsScreen(prefs: Prefs, upd: UpdateInfo?, setUpd: (UpdateInfo?) -> Unit
     var repo by remember { mutableStateOf(prefs.repo) }
     var token by remember { mutableStateOf(prefs.token) }
     var auto by remember { mutableStateOf(prefs.auto) }
+    var apiKey by remember { mutableStateOf(prefs.apiKey) }
+    var model by remember { mutableStateOf(prefs.model) }
     var msg by remember { mutableStateOf("") }
 
     fun check() {
@@ -384,6 +432,21 @@ fun SettingsScreen(prefs: Prefs, upd: UpdateInfo?, setUpd: (UpdateInfo?) -> Unit
             }
             Text("Настройки", fontSize = 20.sp, color = FG, modifier = Modifier.padding(start = 8.dp))
         }
+
+        Text("ИИ-агент", fontSize = 17.sp, color = FG)
+        Text("Сам находит задание в тексте, проверяет сомнительные слова в интернете (gramota.ru) и выводит только ответ. Включается кнопкой «ИИ-агент» на главном экране.", fontSize = 13.sp, color = MUTED)
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = apiKey, onValueChange = { apiKey = it; prefs.apiKey = it.trim() },
+            label = { Text("Ключ Anthropic API (sk-ant-…)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = model, onValueChange = { model = it; prefs.model = it.trim() },
+            label = { Text("Модель") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Text("Ключ хранится только на этом телефоне и отправляется только на api.anthropic.com.", fontSize = 12.sp, color = MUTED, modifier = Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(16.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
