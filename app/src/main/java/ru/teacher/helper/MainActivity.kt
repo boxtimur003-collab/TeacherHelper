@@ -112,10 +112,12 @@ fun App() {
     var screen by remember { mutableStateOf(0) }
     var ready by remember { mutableStateOf(Dict.ready) }
     var prog by remember { mutableStateOf(0) }
+    var err by remember { mutableStateOf("") }
     var upd by remember { mutableStateOf<UpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { runCatching { Dict.init(ctx.applicationContext) { prog = it } } }
+        val r = withContext(Dispatchers.IO) { runCatching { Dict.init(ctx.applicationContext) { prog = it } } }
+        r.exceptionOrNull()?.let { err = "${it.javaClass.simpleName}: ${it.message}" }
         ready = Dict.ready
     }
     // Автопроверка при каждом заходе в приложение
@@ -129,7 +131,7 @@ fun App() {
 
     Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
         if (screen == 0) {
-            MainScreen(prefs, ready, prog, upd) { screen = 1 }
+            MainScreen(prefs, ready, prog, err, upd) { screen = 1 }
         } else {
             BackHandler { screen = 0 }
             SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
@@ -149,7 +151,7 @@ fun Pill(label: String, color: Color = SURF2, enabled: Boolean = true, onClick: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, upd: UpdateInfo?, onSettings: () -> Unit) {
+fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: UpdateInfo?, onSettings: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
@@ -226,14 +228,16 @@ fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, upd: UpdateInfo?, onSett
             if (r == null) {
                 Spacer(Modifier.height(120.dp))
                 Text(
-                    if (ready) "Какой текст проверить?" else "Готовлю словари… $prog%",
+                    if (ready) "Какой текст проверить?" else if (err.isNotEmpty()) "Не удалось открыть словари" else "Открываю словари… $prog%",
                     Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 28.sp, lineHeight = 34.sp, color = FG,
                 )
-                if (!ready) {
+                if (!ready && err.isEmpty()) {
                     Spacer(Modifier.height(20.dp))
                     LinearProgressIndicator(progress = { prog / 100f }, modifier = Modifier.fillMaxWidth(), color = ACC, trackColor = SURF)
-                    Spacer(Modifier.height(10.dp))
-                    Text("Только при первом запуске, потом всё будет мгновенно", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 15.sp, color = MUTED)
+                }
+                if (err.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    SelectionContainer { Text(err, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 14.sp, color = Color(0xFFF28B82)) }
                 }
                 if (ready) {
                     Spacer(Modifier.height(10.dp))

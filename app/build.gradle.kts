@@ -49,6 +49,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+
+    // словари читаются прямо из APK, поэтому не сжимаем
+    androidResources { noCompress += listOf("txt") }
 }
 
 dependencies {

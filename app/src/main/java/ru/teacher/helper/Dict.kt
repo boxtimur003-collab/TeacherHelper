@@ -2,16 +2,15 @@ package ru.teacher.helper
 
 import android.content.Context
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.RandomAccessFile
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
 import java.util.Locale
-import java.util.zip.GZIPInputStream
 
 /** Отсортированный (по байтам UTF-8) текстовый файл: строка = ключ[\tзначение]. Поиск бинарный, без загрузки в память. */
-class SortedFile(file: File) {
-    private val buf: MappedByteBuffer =
-        RandomAccessFile(file, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
+class SortedFile(private val buf: MappedByteBuffer) {
     private val size: Int = buf.capacity()
 
     private fun lineStart(p: Int): Int {
@@ -70,7 +69,6 @@ class SortedFile(file: File) {
 }
 
 object Dict {
-    private const val DATA_VERSION = 1
     private const val ALPHA = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
     private val RU = Locale("ru")
 
@@ -81,42 +79,45 @@ object Dict {
         private set
 
     /** При первом запуске копирует словари из ресурсов приложения во внутреннюю память. */
-    private const val WORDS_SIZE = 36705857L
-    private const val STRESS_SIZE = 12463864L
+    private val SIZES = mapOf("words.txt" to 36705857L, "stress.txt" to 12463864L)
 
-    /** Копирует словари при первом запуске; onProgress получает 0..100. */
+    /** Словари лежат в APK без сжатия и читаются прямо оттуда: копировать ничего не нужно. */
     fun init(ctx: Context, onProgress: (Int) -> Unit = {}) {
         if (ready) return
-        val total = WORDS_SIZE + STRESS_SIZE
-        var done = 0L
-        var last = -1
-        fun prepare(name: String): File {
-            val out = File(ctx.filesDir, "d${DATA_VERSION}_$name")
-            if (out.exists() && out.length() > 0L) {
-                done += out.length()
-                return out
-            }
-            val tmp = File(ctx.filesDir, "$name.tmp")
-            ctx.assets.open("$name.gz").use { i ->
-                GZIPInputStream(i, 65536).use { g ->
-                    tmp.outputStream().use { o ->
-                        val b = ByteArray(65536)
-                        while (true) {
-                            val n = g.read(b)
-                            if (n <= 0) break
-                            o.write(b, 0, n)
-                            done += n
-                            val p = (done * 100 / total).toInt().coerceIn(0, 100)
-                            if (p != last) { last = p; onProgress(p) }
+        // удаляем копии словарей от прошлых версий приложения
+        ctx.filesDir.listFiles()?.filter { it.name.startsWith("d1_") || it.name.endsWith(".tmp") }?.forEach { it.delete() }
+        var copied = 0L
+        val total = SIZES.values.sum()
+        fun map(name: String): MappedByteBuffer {
+            try {
+                ctx.assets.openFd(name).use { fd ->
+                    return FileInputStream(fd.fileDescriptor).channel.map(
+                        FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength,
+                    )
+                }
+            } catch (e: FileNotFoundException) {
+                // запасной путь: файл в APK сжат, тогда один раз копируем во внутреннюю память
+                val out = File(ctx.filesDir, "d2_$name")
+                if (!out.exists() || out.length() != SIZES[name]) {
+                    ctx.assets.open(name).use { i ->
+                        out.outputStream().use { o ->
+                            val b = ByteArray(65536)
+                            while (true) {
+                                val n = i.read(b)
+                                if (n <= 0) break
+                                o.write(b, 0, n)
+                                copied += n
+                                onProgress((copied * 100 / total).toInt().coerceIn(0, 99))
+                            }
                         }
                     }
                 }
+                return RandomAccessFile(out, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
             }
-            tmp.renameTo(out)
-            return out
         }
-        words = SortedFile(prepare("words.txt"))
-        stress = SortedFile(prepare("stress.txt"))
+        words = SortedFile(map("words.txt"))
+        onProgress(60)
+        stress = SortedFile(map("stress.txt"))
         onProgress(100)
         ready = true
     }
