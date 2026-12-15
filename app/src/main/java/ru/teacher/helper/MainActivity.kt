@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,6 +72,8 @@ private val FG = Color(0xFFE8EAED)
 private val MUTED = Color(0xFF9AA0A6)
 private val ACC = Color(0xFF8AB4F8)
 private val SEND = Color(0xFF3B4B8F)
+private val RED_C = Color(0xFFF28B82)
+private val GREEN_C = Color(0xFF81C995)
 
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("p", 0)
@@ -149,6 +153,34 @@ fun Pill(label: String, color: Color = SURF2, enabled: Boolean = true, onClick: 
     ) { Text(label, fontSize = 20.sp, color = FG) }
 }
 
+/** Список слов с вариантами: каждый вариант — кнопка, по нажатию слово в тексте заменяется. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SugList(items: List<Pair<String, List<Sug>>>, color: Color, onPick: (String, String) -> Unit) {
+    items.forEach { (w, sugs) ->
+        Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            Text(w, color = color, fontSize = 17.sp)
+            if (sugs.isEmpty()) {
+                Text("вариантов нет", color = MUTED, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+            } else {
+                FlowRow(
+                    modifier = Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    sugs.forEach { s ->
+                        Box(
+                            Modifier.clip(RoundedCornerShape(16.dp)).background(SURF2)
+                                .clickable { onPick(w, s.word) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) { Text(s.label, color = FG, fontSize = 17.sp) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: UpdateInfo?, onSettings: () -> Unit) {
@@ -166,6 +198,12 @@ fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: Update
             result = withContext(Dispatchers.Default) { Analyzer.run(t, stress, spell) }
             busy = ""
         }
+    }
+
+    // нажатие на вариант: заменяем слово (или шаблон) в тексте и проверяем заново
+    fun replaceWord(from: String, to: String) {
+        text = Analyzer.replaceToken(text, from, to)
+        analyze(text)
     }
 
     fun ocr(uri: Uri, pdf: Boolean = false) {
@@ -250,11 +288,14 @@ fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, err: String, upd: Update
                     if (r.errors.isEmpty()) {
                         Text("Орфография: ошибок не найдено", color = MUTED, fontSize = 15.sp)
                     } else {
-                        Text("Нет в словаре (красным):", color = MUTED, fontSize = 15.sp)
-                        r.errors.forEach { (w, s) ->
-                            Text("$w → ${if (s.isEmpty()) "вариантов нет" else s.joinToString(", ")}", color = FG, fontSize = 17.sp, modifier = Modifier.padding(top = 4.dp))
-                        }
+                        Text("Нет в словаре (красным). Нажмите на вариант, чтобы заменить слово:", color = MUTED, fontSize = 15.sp)
+                        SugList(r.errors, RED_C) { f, t -> replaceWord(f, t) }
                     }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (r.patterns.isNotEmpty()) {
+                    Text("Пропущенные буквы (зелёным). Нажмите на слово, чтобы подставить:", color = MUTED, fontSize = 15.sp)
+                    SugList(r.patterns, GREEN_C) { f, t -> replaceWord(f, t) }
                     Spacer(Modifier.height(8.dp))
                 }
                 if (stress && r.ambiguous.isNotEmpty()) {

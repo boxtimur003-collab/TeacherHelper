@@ -57,6 +57,51 @@ class SortedFile(private val buf: MappedByteBuffer) {
 
     fun contains(key: String) = find(key) >= 0
 
+    /** Начало первой строки, ключ которой >= key (или размер файла, если таких нет). */
+    fun lowerBound(key: ByteArray): Int {
+        var lo = 0
+        var hi = size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            val s = lineStart(mid)
+            if (cmp(s, key) < 0) lo = lineEnd(s) + 1 else hi = s
+        }
+        return minOf(lo, size)
+    }
+
+    /** Граница диапазона всех ключей с данным префиксом: [lowerBound(prefix), prefixEnd(prefix)). */
+    fun prefixEnd(prefix: String): Int = lowerBound(prefix.toByteArray(Charsets.UTF_8) + 0xFF.toByte())
+
+    val end: Int get() = size
+
+    /** Начало следующей строки. */
+    fun next(start: Int): Int = lineEnd(start) + 1
+
+    /** Читает ключ строки (до табуляции) в буфер символов, возвращает длину. Кириллица, дефис и т.п. (BMP). */
+    fun readKey(start: Int, out: CharArray): Int {
+        var i = start
+        var n = 0
+        while (i < size && n < out.size) {
+            val b = buf.get(i).toInt() and 0xFF
+            if (b == 10 || b == 9) break
+            when {
+                b < 0x80 -> { out[n++] = b.toChar(); i++ }
+                b < 0xE0 -> {
+                    out[n++] = (((b and 0x1F) shl 6) or (buf.get(i + 1).toInt() and 0x3F)).toChar(); i += 2
+                }
+                b < 0xF0 -> {
+                    out[n++] = (((b and 0x0F) shl 12) or ((buf.get(i + 1).toInt() and 0x3F) shl 6) or (buf.get(i + 2).toInt() and 0x3F)).toChar(); i += 3
+                }
+                else -> { out[n++] = '?'; i += 4 }
+            }
+        }
+        if (n >= out.size && i < size) {
+            val b = buf.get(i).toInt() and 0xFF
+            if (b != 10 && b != 9) return -1 // слово не помещается в буфер
+        }
+        return n
+    }
+
     fun line(start: Int): String {
         val e = lineEnd(start)
         val a = ByteArray(e - start) { buf.get(start + it) }
@@ -69,7 +114,6 @@ class SortedFile(private val buf: MappedByteBuffer) {
 }
 
 object Dict {
-    private const val ALPHA = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
     private val RU = Locale("ru")
 
     private lateinit var words: SortedFile
@@ -129,26 +173,19 @@ object Dict {
         return false
     }
 
-    /** Варианты исправления: слова на расстоянии одной правки. */
-    fun suggest(word: String, max: Int = 4): List<String> {
+    /** Варианты исправления слова: похожие слова с учётом типичных ошибок, а также слитное написание двух слов. */
+    fun suggest(word: String, max: Int = 6): List<String> {
         val l = word.lowercase(RU)
-        if (l.length > 25) return emptyList()
-        val out = LinkedHashSet<String>()
-        fun t(c: String) {
-            if (c.isNotEmpty() && c != l && words.contains(c)) out.add(c)
-        }
-        for (i in l.indices) t(l.removeRange(i, i + 1))
-        for (i in 0 until l.length - 1) {
-            val a = l.toCharArray()
-            val x = a[i]; a[i] = a[i + 1]; a[i + 1] = x
-            t(String(a))
-        }
-        for (i in l.indices) for (c in ALPHA) if (c != l[i]) {
-            val a = l.toCharArray(); a[i] = c; t(String(a))
-        }
-        for (i in 0..l.length) for (c in ALPHA) t(l.substring(0, i) + c + l.substring(i))
-        return out.take(max)
+        if ('-' !in l) return Suggester.suggest(words, stress, l, max)
+        val parts = l.split('-')
+        val bad = parts.indexOfFirst { it.isNotEmpty() && !words.contains(it) }
+        if (bad < 0) return emptyList()
+        return Suggester.suggest(words, stress, parts[bad], max).filter { ' ' !in it }
+            .map { s -> parts.mapIndexed { i, p -> if (i == bad) s else p }.joinToString("-") }
     }
+
+    /** Подбор слов по шаблону: '?' — одна пропущенная буква, например «к?рта» → карта, корта, курта. */
+    fun matchPattern(pattern: String, max: Int = 16): List<String> = Suggester.matchPattern(words, stress, pattern, max)
 
     /** Позиции ударения: ударение стоит после символа с этим номером (1 = после первой буквы). Пусто, если слова нет в базе. */
     fun stressPositions(word: String): List<Int> {
