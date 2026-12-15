@@ -54,6 +54,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -290,9 +291,11 @@ fun UserBubble(id: String, text: String) {
 }
 
 /** Сообщение пользователя справа и ответ слева — как в обычном чате. live != null — ответ ещё решается, показываем то, что уже готово. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TurnView(t: Turn, an: Analysis?, live: String?, onReplace: (String, String) -> Unit) {
     var details by remember(t.id) { mutableStateOf(false) }
+    var showBrief by remember(t.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { UserBubble(t.id, t.input) }
         Spacer(Modifier.height(10.dp))
@@ -303,10 +306,38 @@ fun TurnView(t: Turn, an: Analysis?, live: String?, onReplace: (String, String) 
             SelectionContainer { Text(t.answer, fontSize = 24.sp, lineHeight = 34.sp, color = FG) }
             if (!t.details.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    if (details) "Скрыть разбор" else "Показать разбор", color = ACC, fontSize = 15.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { details = !details }.padding(vertical = 6.dp),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (details) "Скрыть разбор" else "Показать разбор", color = ACC, fontSize = 15.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { details = !details }.padding(vertical = 6.dp, horizontal = 4.dp),
+                    )
+                    if (!t.brief.isNullOrBlank()) {
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "Ответ", color = FG, fontSize = 15.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(SURF2).clickable { showBrief = true }
+                                .padding(horizontal = 16.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+                if (showBrief && !t.brief.isNullOrBlank()) {
+                    ModalBottomSheet(onDismissRequest = { showBrief = false }, containerColor = SURF, contentColor = FG) {
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp).padding(bottom = 36.dp)) {
+                            Text("Ответ", fontSize = 20.sp, color = ACC)
+                            Spacer(Modifier.height(12.dp))
+                            SelectionContainer {
+                                Column {
+                                    t.brief.lines().forEach { line ->
+                                        Text(
+                                            line, fontSize = 22.sp, lineHeight = 32.sp,
+                                            color = if (line.contains("не распознано")) RED_C else if (line.startsWith("?")) MUTED else FG,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 AnimatedVisibility(
                     visible = details,
                     enter = expandVertically(tween(320, easing = FastOutSlowInEasing)) + fadeIn(tween(320)),
@@ -371,17 +402,18 @@ fun MainScreen(
             val r = withContext(Dispatchers.Default) {
                 if (useAgent) {
                     val sol = Agent.solve(t, progress, part)
-                    if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details)
+                    if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details, sol.brief)
                     else Analyzer.run(t, useStress, useSpell, false)
                 } else if (useSolve) {
-                    val sol = Solver.run(t, online = false, progress = progress, part = part)
-                    if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details)
+                    // шум распознавания (ссылки, колонтитулы, «и.. гонять») убираем и без агента
+                    val sol = Solver.run(Agent.clean(t), online = false, progress = progress, part = part)
+                    if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details, sol.brief)
                     else Analyzer.run(t, useStress, useSpell, false)
                 } else {
                     Analyzer.run(t, useStress, useSpell, false)
                 }
             }
-            if (r.answer != null) cs.updateTurn(id, r.answer, r.details) else analyses[id] = t to r
+            if (r.answer != null) cs.updateTurn(id, r.answer, r.details, r.brief) else analyses[id] = t to r
             pending.remove(id)
             busy = ""
             working = false

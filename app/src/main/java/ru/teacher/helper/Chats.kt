@@ -24,6 +24,7 @@ data class Turn(
     val stress: Boolean,
     val spell: Boolean,
     val ts: Long,
+    val brief: String? = null,
 )
 
 data class Chat(val id: String, val title: String, val updated: Long, val turns: List<Turn>)
@@ -44,7 +45,8 @@ object ChatStore {
                             .put("id", t.id).put("input", t.input)
                             .put("answer", t.answer ?: JSONObject.NULL)
                             .put("details", t.details ?: JSONObject.NULL)
-                            .put("stress", t.stress).put("spell", t.spell).put("ts", t.ts),
+                            .put("stress", t.stress).put("spell", t.spell).put("ts", t.ts)
+                            .put("brief", t.brief ?: JSONObject.NULL),
                     )
                 }
                 arr.put(JSONObject().put("id", c.id).put("title", c.title).put("updated", c.updated).put("turns", turns))
@@ -76,6 +78,7 @@ object ChatStore {
                         if (t.isNull("answer")) null else t.getString("answer"),
                         if (t.isNull("details")) null else t.getString("details"),
                         t.optBoolean("stress", true), t.optBoolean("spell", true), t.optLong("ts"),
+                        if (t.isNull("brief")) null else t.optString("brief"),
                     )
                 },
             )
@@ -115,11 +118,11 @@ class ChatsState(private val ctx: Context) {
     }
 
     /** Дописывает готовый ответ к уже показанному сообщению. */
-    fun updateTurn(turnId: String, answer: String, details: String?) {
+    fun updateTurn(turnId: String, answer: String, details: String?, brief: String? = null) {
         val i = chats.indexOfFirst { c -> c.turns.any { it.id == turnId } }
         if (i < 0) return
         val c = chats[i]
-        chats[i] = c.copy(turns = c.turns.map { if (it.id == turnId) it.copy(answer = answer, details = details) else it })
+        chats[i] = c.copy(turns = c.turns.map { if (it.id == turnId) it.copy(answer = answer, details = details, brief = brief) else it })
         persist()
     }
 

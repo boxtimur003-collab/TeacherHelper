@@ -20,6 +20,8 @@ data class Analysis(
     val answer: String? = null,
     /** Разбор к ответу: слово → буква. */
     val details: String? = null,
+    /** Короткий ответ: «1 и», «2 ы», «3 -»; для кнопки «Ответ». */
+    val brief: String? = null,
 )
 
 /** Ставит ударения, находит орфографические ошибки и подбирает слова по шаблону с пропущенными буквами. */
@@ -156,7 +158,7 @@ object Analyzer {
     fun run(text: String, doStress: Boolean, doSpell: Boolean, doSolve: Boolean = false): Analysis {
         if (doSolve) {
             val r = Solver.run(text)
-            if (r != null) return Analysis(AnnotatedString(text), emptyList(), emptyList(), emptyList(), r.answer, r.details)
+            if (r != null) return Analysis(AnnotatedString(text), emptyList(), emptyList(), emptyList(), r.answer, r.details, r.brief)
         }
         val errs = LinkedHashMap<String, List<Sug>>()
         val amb = LinkedHashMap<String, String>()

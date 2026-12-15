@@ -9,7 +9,7 @@ package ru.teacher.helper
  *  2) «Вставьте пропущенные буквы» — слова с пропусками, в ответе те же слова с вставленными буквами.
  */
 object Solver {
-    class Result(val answer: String, val details: String)
+    class Result(val answer: String, val details: String, val brief: String = "")
 
     private class Gap(val token: String, val letters: String?, val word: String?, val sure: Boolean, val note: String? = null)
 
@@ -114,6 +114,7 @@ object Solver {
         if (cands.isEmpty()) {
             val r = byRules(token)
             if (r.letters != null) return r
+            viaStem(token)?.let { return it }
             return viaWeb(token) ?: r
         }
         val qs = pat.indices.filter { pat[it] == '?' }
@@ -138,7 +139,7 @@ object Solver {
             }
             if (ok.size == 1) return gap(ok[0], true, "проверено по интернету")
         }
-        return gap(letters, false)
+        return gap(letters, false, "по частоте слов")
     }
 
     private fun decide(groups: Map<String, List<String>>, pre: String, post: String): Pair<String, Boolean> {
@@ -156,8 +157,8 @@ object Solver {
             val p = pre.lowercase()
             return (if (KEEP_I.any { p.endsWith(it) }) "и" else "ы") to true
         }
-        // иначе — буква, после которой больше обычных слов; уверенности нет (например, пре-/при-)
-        val best = pool.maxByOrNull { e -> e.value.count { Dict.isCommon(it) } }!!
+        // иначе — буква, чьи слова встречаются в текстах чаще; уверенности нет (например, пре-/при-)
+        val best = pool.maxByOrNull { e -> e.value.maxOf { Dict.freq(it) } * 1000L + e.value.count { Dict.isCommon(it) } }!!
         return best.key to false
     }
 
@@ -179,6 +180,46 @@ object Solver {
             return Gap(token, l, pre + l + post, true, "по правилу")
         }
         return unknown
+    }
+
+    private const val GAP_LETTERS = "аеиоуыэюяъьзс"
+
+    /**
+     * Нужной формы слова нет в словаре, например «чере..полосицей»: подставляем каждую букву и проверяем, есть ли слово
+     * целиком или хотя бы его основа (без 1–3 последних букв). Если подходят два варианта, а это з/с, решает правило
+     * (перед глухой — с), иначе оба варианта показываются в списке спорных слов.
+     */
+    private fun viaStem(token: String): Gap? {
+        val m = Regex("^([А-Яа-яЁё]*)[._…]+([А-Яа-яЁё-]*)$").find(token) ?: return null
+        val pre = m.groupValues[1].lowercase()
+        val post = m.groupValues[2].lowercase()
+        if (pre.length + post.length < 3) return null
+        val hits = ArrayList<Char>()
+        for (l in GAP_LETTERS) {
+            val w = pre + l + post
+            var ok = Dict.known(w)
+            if (!ok) {
+                for (cut in 1..3) {
+                    val stemLen = w.length - cut
+                    // в основе после пропуска должно остаться минимум две буквы, иначе совпадений слишком много
+                    if (stemLen < pre.length + 3) break
+                    if (Dict.hasPrefix(w.substring(0, stemLen))) { ok = true; break }
+                }
+            }
+            if (ok) hits.add(l)
+        }
+        if (hits.isEmpty()) return null
+        if (hits.size == 1) {
+            val l = hits[0].toString()
+            return Gap(token, l, pre + l + post, true, "по основе слова")
+        }
+        if (hits.size == 2 && 'з' in hits && 'с' in hits && post.isNotEmpty()) {
+            val l = if (post[0] in VOICELESS) "с" else "з"
+            return Gap(token, l, pre + l + post, true, "оба варианта есть в словаре, по правилу з/с")
+        }
+        val top = hits.maxByOrNull { Dict.freq(pre + it + post) } ?: hits[0]
+        val l = top.toString()
+        return Gap(token, l, pre + l + post, false, "возможны: " + hits.joinToString(" / "))
     }
 
     /** Слова нет в локальном словаре и правило не сработало: перебираем буквы и спрашиваем интернет, какое слово существует. */
@@ -247,6 +288,7 @@ object Solver {
         val ans = ArrayList<String>()
         val det = StringBuilder()
         val doubt = ArrayList<String>()
+        val brief = ArrayList<String>()
         var any = false
         for ((num, sec) in sections) {
             val rows = ROW.findAll(sec).toList()
@@ -273,6 +315,10 @@ object Solver {
                 if (unsure.isNotEmpty() && (set.size <= 1 || unknown > 0)) {
                     doubt.add("${num?.let { "$it: " } ?: ""}${r.groupValues[1]}) ${unsure.joinToString(", ")}")
                 }
+                brief.add(
+                    (num?.let { "$it. " } ?: "") + r.groupValues[1] + ") " +
+                        gaps.joinToString("  ") { g -> if (g.letters == null) "-" else g.letters + (if (g.sure) "" else "?") },
+                )
                 det.append(num?.let { "$it. " } ?: "").append(r.groupValues[1]).append(") ")
                     .append(
                         gaps.joinToString(", ") { g ->
@@ -292,7 +338,15 @@ object Solver {
         if (doubt.isNotEmpty()) {
             out.append("\n\nСпорные слова (проверьте на gramota.ru): ").append(doubt.joinToString("; "))
         }
-        return Result(out.toString(), det.toString().trim())
+        return Result(out.toString(), det.toString().trim(), briefText(brief))
+    }
+
+    /** «-» — не распознано, «?» — буква подобрана, но уверенности нет. */
+    private fun briefText(lines: List<String>): String {
+        val miss = Regex("(^|\\s)-(\\s|$)")
+        val sb = StringBuilder(lines.joinToString("\n") { l -> if (miss.containsMatchIn(l)) "$l (не распознано)" else l })
+        if (lines.any { it.contains("?") }) sb.append("\n\n? — не уверен, проверьте")
+        return sb.toString()
     }
 
     // ---------- «Вставьте пропущенные буквы» ----------
@@ -301,7 +355,9 @@ object Solver {
         val lines = ArrayList<String>()
         val det = LinkedHashMap<String, String>()
         val unresolved = LinkedHashSet<String>()
+        val brief = ArrayList<String>()
         var resolved = 0
+        var n = 0
         for (line in text.lines()) {
             val toks = Analyzer.gapTokens(line)
             if (toks.isEmpty()) {
@@ -313,6 +369,14 @@ object Solver {
             for ((s, e, t) in toks) {
                 sb.append(line, last, s)
                 val g = solveGap(t, line)
+                n++
+                brief.add(
+                    when {
+                        g.word == null || g.letters == null -> "$n -"
+                        g.sure -> "$n ${g.letters}"
+                        else -> "$n ${g.letters}?"
+                    },
+                )
                 if (g.word != null) {
                     sb.append(Analyzer.caseLike(t, g.word))
                     det[t] = "${g.word} (${g.letters})${g.note?.let { " — $it" } ?: ""}${if (g.sure) "" else " — не уверен"}"
@@ -333,6 +397,6 @@ object Solver {
         if (unresolved.isNotEmpty()) {
             out.append("\n\nНе удалось определить уверенно (проверьте на gramota.ru): ").append(unresolved.joinToString(", "))
         }
-        return Result(out.toString(), det.entries.joinToString("\n") { "${it.key} → ${it.value}" })
+        return Result(out.toString(), det.entries.joinToString("\n") { "${it.key} → ${it.value}" }, briefText(brief))
     }
 }
