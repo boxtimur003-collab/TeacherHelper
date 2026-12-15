@@ -81,21 +81,44 @@ object Dict {
         private set
 
     /** При первом запуске копирует словари из ресурсов приложения во внутреннюю память. */
-    fun init(ctx: Context) {
-        if (ready) return
-        words = SortedFile(prepare(ctx, "words.txt"))
-        stress = SortedFile(prepare(ctx, "stress.txt"))
-        ready = true
-    }
+    private const val WORDS_SIZE = 36705857L
+    private const val STRESS_SIZE = 12463864L
 
-    private fun prepare(ctx: Context, name: String): File {
-        val out = File(ctx.filesDir, "d${DATA_VERSION}_$name")
-        if (!out.exists() || out.length() == 0L) {
+    /** Копирует словари при первом запуске; onProgress получает 0..100. */
+    fun init(ctx: Context, onProgress: (Int) -> Unit = {}) {
+        if (ready) return
+        val total = WORDS_SIZE + STRESS_SIZE
+        var done = 0L
+        var last = -1
+        fun prepare(name: String): File {
+            val out = File(ctx.filesDir, "d${DATA_VERSION}_$name")
+            if (out.exists() && out.length() > 0L) {
+                done += out.length()
+                return out
+            }
             val tmp = File(ctx.filesDir, "$name.tmp")
-            ctx.assets.open("$name.gz").use { i -> GZIPInputStream(i).use { g -> tmp.outputStream().use { o -> g.copyTo(o) } } }
+            ctx.assets.open("$name.gz").use { i ->
+                GZIPInputStream(i, 65536).use { g ->
+                    tmp.outputStream().use { o ->
+                        val b = ByteArray(65536)
+                        while (true) {
+                            val n = g.read(b)
+                            if (n <= 0) break
+                            o.write(b, 0, n)
+                            done += n
+                            val p = (done * 100 / total).toInt().coerceIn(0, 100)
+                            if (p != last) { last = p; onProgress(p) }
+                        }
+                    }
+                }
+            }
             tmp.renameTo(out)
+            return out
         }
-        return out
+        words = SortedFile(prepare("words.txt"))
+        stress = SortedFile(prepare("stress.txt"))
+        onProgress(100)
+        ready = true
     }
 
     fun known(word: String): Boolean {

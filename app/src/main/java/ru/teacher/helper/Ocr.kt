@@ -3,16 +3,19 @@ package ru.teacher.helper
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
 
-/** Распознавание текста на фото прямо в телефоне (Tesseract, русский язык). */
+/** Распознавание текста на фото и в PDF прямо в телефоне (Tesseract, русский язык). */
 object Ocr {
-    fun run(ctx: Context, uri: Uri): String {
-        val bmp = load(ctx, uri)
+    private const val MAX_PDF_PAGES = 5
+
+    private fun withTess(ctx: Context, block: (TessBaseAPI) -> String): String {
         val base = File(ctx.filesDir, "tess")
         val td = File(base, "tessdata").apply { mkdirs() }
         val f = File(td, "rus.traineddata")
@@ -22,11 +25,34 @@ object Ocr {
         val t = TessBaseAPI()
         try {
             if (!t.init(base.absolutePath, "rus")) return ""
-            t.setImage(bmp)
-            return t.getUTF8Text() ?: ""
+            return block(t)
         } finally {
             t.recycle()
         }
+    }
+
+    fun run(ctx: Context, uri: Uri): String = withTess(ctx) { t ->
+        t.setImage(load(ctx, uri))
+        t.getUTF8Text() ?: ""
+    }
+
+    /** PDF: страницы рисуются в картинки и распознаются (первые 5 страниц). */
+    fun runPdf(ctx: Context, uri: Uri): String = withTess(ctx) { t ->
+        val sb = StringBuilder()
+        val pfd = ctx.contentResolver.openFileDescriptor(uri, "r") ?: return@withTess ""
+        PdfRenderer(pfd).use { r ->
+            for (i in 0 until minOf(r.pageCount, MAX_PDF_PAGES)) {
+                r.openPage(i).use { pg ->
+                    val bmp = Bitmap.createBitmap(pg.width * 3, pg.height * 3, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(Color.WHITE)
+                    pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    t.setImage(bmp)
+                    sb.append(t.getUTF8Text() ?: "").append("\n")
+                    bmp.recycle()
+                }
+            }
+        }
+        sb.toString()
     }
 
     private fun load(ctx: Context, uri: Uri): Bitmap {

@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -110,10 +111,11 @@ fun App() {
     val prefs = remember { Prefs(ctx) }
     var screen by remember { mutableStateOf(0) }
     var ready by remember { mutableStateOf(Dict.ready) }
+    var prog by remember { mutableStateOf(0) }
     var upd by remember { mutableStateOf<UpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { runCatching { Dict.init(ctx.applicationContext) } }
+        withContext(Dispatchers.IO) { runCatching { Dict.init(ctx.applicationContext) { prog = it } } }
         ready = Dict.ready
     }
     // Автопроверка при каждом заходе в приложение
@@ -127,7 +129,7 @@ fun App() {
 
     Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
         if (screen == 0) {
-            MainScreen(prefs, ready, upd) { screen = 1 }
+            MainScreen(prefs, ready, prog, upd) { screen = 1 }
         } else {
             BackHandler { screen = 0 }
             SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
@@ -147,7 +149,7 @@ fun Pill(label: String, color: Color = SURF2, enabled: Boolean = true, onClick: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(prefs: Prefs, ready: Boolean, upd: UpdateInfo?, onSettings: () -> Unit) {
+fun MainScreen(prefs: Prefs, ready: Boolean, prog: Int, upd: UpdateInfo?, onSettings: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
@@ -164,10 +166,12 @@ fun MainScreen(prefs: Prefs, ready: Boolean, upd: UpdateInfo?, onSettings: () ->
         }
     }
 
-    fun ocr(uri: Uri) {
+    fun ocr(uri: Uri, pdf: Boolean = false) {
         scope.launch {
-            busy = "Распознаю текст…"
-            val t = withContext(Dispatchers.Default) { runCatching { Ocr.run(ctx, uri) }.getOrDefault("") }
+            busy = if (pdf) "Распознаю PDF (до 5 страниц)…" else "Распознаю текст…"
+            val t = withContext(Dispatchers.Default) {
+                runCatching { if (pdf) Ocr.runPdf(ctx, uri) else Ocr.run(ctx, uri) }.getOrDefault("")
+            }
             if (t.isBlank()) {
                 busy = "Текст на фото не найден. Попробуйте снять ровнее и при хорошем свете."
             } else {
@@ -177,8 +181,22 @@ fun MainScreen(prefs: Prefs, ready: Boolean, upd: UpdateInfo?, onSettings: () ->
         }
     }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) ocr(uri)
+    // «+»: фото из галереи, текстовый файл или PDF
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val type = ctx.contentResolver.getType(uri) ?: ""
+            when {
+                type.startsWith("text/") -> scope.launch {
+                    busy = "Читаю файл…"
+                    val t = withContext(Dispatchers.IO) {
+                        runCatching { ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText().take(200000) } }.getOrDefault("")
+                    }
+                    if (t.isBlank()) busy = "Файл пустой или не читается" else { text = t.trim(); analyze(text) }
+                }
+                type == "application/pdf" -> ocr(uri, pdf = true)
+                else -> ocr(uri)
+            }
+        }
     }
     val photoFile = remember { File(ctx.cacheDir, "shot.jpg") }
     val shot = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -208,12 +226,18 @@ fun MainScreen(prefs: Prefs, ready: Boolean, upd: UpdateInfo?, onSettings: () ->
             if (r == null) {
                 Spacer(Modifier.height(120.dp))
                 Text(
-                    if (ready) "Какой текст проверить?" else "Готовлю словари…\nПри первом запуске это займёт несколько секунд",
+                    if (ready) "Какой текст проверить?" else "Готовлю словари… $prog%",
                     Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 28.sp, lineHeight = 34.sp, color = FG,
                 )
+                if (!ready) {
+                    Spacer(Modifier.height(20.dp))
+                    LinearProgressIndicator(progress = { prog / 100f }, modifier = Modifier.fillMaxWidth(), color = ACC, trackColor = SURF)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Только при первом запуске, потом всё будет мгновенно", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 15.sp, color = MUTED)
+                }
                 if (ready) {
                     Spacer(Modifier.height(10.dp))
-                    Text("Сфотографируйте задание или вставьте текст", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 15.sp, color = MUTED)
+                    Text("Сфотографируйте задание, прикрепите файл или вставьте текст", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 15.sp, color = MUTED)
                 }
             } else {
                 SelectionContainer { Text(r.text, fontSize = 20.sp, lineHeight = 32.sp, color = FG) }
@@ -260,7 +284,7 @@ fun MainScreen(prefs: Prefs, ready: Boolean, upd: UpdateInfo?, onSettings: () ->
                 ),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Pill("+", enabled = ready) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                Pill("+", enabled = ready) { pick.launch(arrayOf("image/*", "text/plain", "application/pdf")) }
                 Spacer(Modifier.weight(1f))
                 Pill("📷", enabled = ready) {
                     photoFile.delete(); photoFile.createNewFile()
