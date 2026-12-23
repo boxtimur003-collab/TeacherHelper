@@ -2,7 +2,7 @@ name: Build TeacherHelper
 
 on:
   push:
-    branches: [main, master, teacher-optimization-20261223]
+    branches: [main, teacher-optimization-20261223]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +19,7 @@ jobs:
       contents: write
     timeout-minutes: 50
     env:
-      TEACHER_QA: ${{ github.ref == 'refs/heads/teacher-optimization-20261223' && '1' || '0' }}
+      TEACHER_QA: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - name: Materialize reviewed sources on the optimization branch
@@ -29,8 +29,8 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path, PurePosixPath
           import hashlib, zipfile, subprocess
-          p=Path('teacherhelper-optimization.zip')
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=='3914902fb09ae5ae6f3de2f0c8f5616249faac101b8df473a01a869c4580e155'
+          p=Path('teacherhelper-optimization-v2.zip')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='a7f501a5f3b113e9e861226b042aa930976c2fc38c5613090c134531348b5eb7'
           with zipfile.ZipFile(p) as z:
               for name in z.namelist():
                   q=PurePosixPath(name)
@@ -39,43 +39,43 @@ jobs:
               z.extractall('.')
               subprocess.run(['git','add','--',*z.namelist()],check=True)
           PY
+          # Never use the old publicly exposed private signing key in a new build.
+          git rm --ignore-unmatch release.p12
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Materialize reviewed TeacherHelper optimization sources [skip ci]"
+            git commit -m "Materialize secure TeacherHelper release sources [skip ci]"
             git push origin HEAD:refs/heads/teacher-optimization-20261223
           fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
       - name: Set up Android NDK and CMake
-        run: sdkmanager "platforms;android-34" "ndk;27.2.12479018" "cmake;3.22.1"
+        run: sdkmanager "platforms;android-34" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Unpack dictionaries
         run: gunzip app/src/main/assets/words.txt.gz app/src/main/assets/stress.txt.gz app/src/main/assets/freq.txt.gz app/src/main/assets/morph.txt.gz
       - name: Fetch and verify local model and engine
         run: bash tools/prepare-local-ai.sh
-      - name: Configure production signing only from protected secrets
-        if: env.TEACHER_QA == '0'
-        env:
-          KEY_B64: ${{ secrets.TEACHER_KEYSTORE_BASE64 }}
-          KEY_PASS: ${{ secrets.TEACHER_KEYSTORE_PASSWORD }}
-        run: |
-          if [ -z "$KEY_B64" ] || [ -z "$KEY_PASS" ]; then
-            echo "::error::Protected Android signing key not configured. No production release will be created."
-            exit 1
-          fi
-          umask 077
-          printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/teacher-release.p12"
-          printf 'TEACHER_KEYSTORE_PATH=%s\nTEACHER_KEYSTORE_PASSWORD=%s\n' "$RUNNER_TEMP/teacher-release.p12" "$KEY_PASS" >> "$GITHUB_ENV"
       - name: Build APK
-        run: gradle --no-daemon assembleDebug
-      - name: Verify native libraries, model and APK signature
+        shell: bash
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk TeacherHelper.apk
+          if [ "$TEACHER_QA" = 1 ]; then
+            gradle --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk TeacherHelper.apk
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose TeacherHelper.apk
+          else
+            gradle --no-daemon assembleRelease
+            cp app/build/outputs/apk/release/app-release-unsigned.apk TeacherHelper.apk
+          fi
+      - name: Verify native libraries and model
+        run: |
           python3 - <<'PY'
           import zipfile,hashlib
           with zipfile.ZipFile('TeacherHelper.apk') as z:
@@ -89,7 +89,6 @@ jobs:
                   for lib in ('teacher_core','teacher_ai'):
                       assert f'lib/{abi}/lib{lib}.so' in names,(abi,lib)
           PY
-          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose TeacherHelper.apk
       - name: Upload QA APK
         if: env.TEACHER_QA == '1'
         uses: actions/upload-artifact@v4
@@ -98,8 +97,66 @@ jobs:
           path: TeacherHelper.apk
           if-no-files-found: error
           compression-level: 0
-      - name: Generate optional differential update for production
+      - name: Upload unsigned APK for isolated signing
         if: env.TEACHER_QA == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-unsigned-internal
+          path: TeacherHelper.apk
+          if-no-files-found: error
+          compression-level: 0
+
+  sign-publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: teacher-release
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+      - name: Install Android signing tools
+        run: sdkmanager "build-tools;35.0.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: TeacherHelper-unsigned-internal
+          path: unsigned
+      - name: Align and sign with rotated Android key
+        env:
+          KEY_B64: ${{ secrets.TEACHER_KEYSTORE_BASE64 }}
+          KEY_PASS: ${{ secrets.TEACHER_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -z "$KEY_B64" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Protected Android signing key not configured. No production release will be created."
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/teacher-release.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEY_B64" | base64 -d > "$key"
+          echo "bc24f6771a85cb51445b4597bb86d1c8a7c6035e3d38cbfdf5dcfa17fc2a7829  $key" | sha256sum -c
+          echo "7fa778c1edb338603e46a2e7c05529dbd126395d8143185a4643fd617489db5c  tools/teacher-signing-lineage.bin" | sha256sum -c
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/zipalign" -f -P 16 4 unsigned/TeacherHelper.apk aligned.apk
+          "$BT/apksigner" sign --ks "$key" --ks-key-alias key --ks-pass env:KEY_PASS \
+            --lineage tools/teacher-signing-lineage.bin --rotation-min-sdk-version 28 \
+            --min-sdk-version 28 --v1-signing-enabled false --v2-signing-enabled false \
+            --v3-signing-enabled true --v4-signing-enabled false --out TeacherHelper.apk aligned.apk
+          "$BT/apksigner" verify --min-sdk-version 28 --verbose --print-certs TeacherHelper.apk > verification.txt
+          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' verification.txt
+          grep -F 'Signer #1 certificate SHA-256 digest: 9e26470814ee9f01939bba6628b12e4b62d205d236851782ffdac92357bdb24b' verification.txt
+      - name: Generate optional differential update for production
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -108,20 +165,21 @@ jobs:
           if gh release download --repo "$GITHUB_REPOSITORY" --pattern 'TeacherHelper.apk' --dir previous; then
             python3 tools/apk_delta.py previous/TeacherHelper.apk TeacherHelper.apk --out-dir release-files
           fi
-      - name: Upload production artifacts
-        if: env.TEACHER_QA == '0'
+      - name: Upload signed artifacts
         uses: actions/upload-artifact@v4
         with:
           name: TeacherHelper
           path: release-files/*
           compression-level: 0
       - name: Publish signed production release
-        if: env.TEACHER_QA == '0' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Сборка ${{ github.run_number }}
-          body: "sha: ${{ github.sha }}"
+          body: |
+            sha: ${{ github.sha }}
+            Android 9+ (API 28+) — rotated signing key with verified lineage.
+            Local Qwen AI, C++ acceleration, partial APK updates, expanded training.
           files: release-files/*
           fail_on_unmatched_files: true
           make_latest: true
