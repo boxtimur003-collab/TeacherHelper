@@ -611,6 +611,12 @@ fun ExamBuilderScreen(onBack: () -> Unit) {
         } else {
             item { ExamSwitcher(exam) { examName = it.name; setCounts(emptyMap()) } }
             item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { setCounts(topics.associate { it.number to 1 }) }, modifier = Modifier.weight(1f)) { Text("Все типы × 1") }
+                    TextButton(onClick = { setCounts(emptyMap()) }, modifier = Modifier.weight(1f)) { Text("Сбросить выбор") }
+                }
+            }
+            item {
                 OutlinedTextField(value = title, onValueChange = { title = it.take(100) }, label = { Text("Название работы") },
                     placeholder = { Text("Например: Пунктуация, 9 класс") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
@@ -622,12 +628,6 @@ fun ExamBuilderScreen(onBack: () -> Unit) {
                         Text("$total заданий × $copies вар.", fontWeight = FontWeight.Bold)
                         Text("Каждый вариант без повторов внутри. Между вариантами без повторов до исчерпания банка.", style = MaterialTheme.typography.bodySmall)
                     }
-                }
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { setCounts(topics.associate { it.number to 1 }) }, modifier = Modifier.weight(1f)) { Text("Все типы × 1") }
-                    TextButton(onClick = { setCounts(emptyMap()) }, modifier = Modifier.weight(1f)) { Text("Сбросить выбор") }
                 }
             }
             topics.groupBy { it.section }.forEach { (section, rows) ->

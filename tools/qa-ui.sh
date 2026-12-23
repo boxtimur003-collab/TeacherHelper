@@ -15,8 +15,13 @@ adb install -g TeacherHelper.apk
 adb logcat -c
 adb shell am start -n ru.teacher.helper.qa/ru.teacher.helper.MainActivity
 function dump_ui() {
-  adb shell uiautomator dump /sdcard/teacher-ui.xml >/dev/null
-  adb pull /sdcard/teacher-ui.xml ui-smoke/current.xml >/dev/null
+  for attempt in 1 2 3; do
+    adb shell rm -f /sdcard/teacher-ui.xml >/dev/null
+    adb shell uiautomator dump /sdcard/teacher-ui.xml >/dev/null || continue
+    if adb exec-out cat /sdcard/teacher-ui.xml > ui-smoke/current.xml && grep -q '<hierarchy' ui-smoke/current.xml; then return 0; fi
+    sleep 1
+  done
+  return 1
 }
 function wait_text() {
   local query="$1"; local success=0
@@ -32,7 +37,7 @@ PY
   [[ "$success" == 1 ]] || { cat ui-smoke/current.xml; echo "Missing UI text: $query" >&2; return 1; }
 }
 function tap_label() {
-  dump_ui
+  dump_ui || return 1
   read -r x y < <(python3 - "$1" <<'PY'
 import sys,xml.etree.ElementTree as ET,re
 r=ET.parse('ui-smoke/current.xml').getroot();q=sys.argv[1]
@@ -43,8 +48,17 @@ if not ns: raise SystemExit('Missing control '+q)
 def box(n):return list(map(int,re.findall(r'\d+',n.get('bounds'))))
 a,b,c,d=box(max(ns,key=lambda n:box(n)[1]));print((a+c)//2,(b+d)//2)
 PY
-  )
+  ) || return 1
+  echo "Tap: $1 ($x,$y)"
   adb shell input tap "$x" "$y"
+}
+function tap_scrolling() {
+  for n in 1 2 3 4; do
+    if tap_label "$1"; then return 0; fi
+    adb shell input swipe 500 1650 500 900 350
+  done
+  echo "Control not found after scrolling: $1" >&2
+  return 1
 }
 function screenshot() { adb exec-out screencap -p > "ui-smoke/$1.png"; }
 trap 'adb logcat -d -t 2000 > ui-smoke/logcat.txt || true' EXIT
@@ -58,11 +72,11 @@ for tuple in 'Фото|Фото / PDF|multitool' 'Тесты|Вариант це
     tap_label 'Вариант целиком'; wait_text 'Тренировочный вариант'; screenshot exam-question
     adb shell input keyevent 4;wait_text 'Выйти из тренировки?';tap_label 'Выйти';wait_text 'Вариант целиком'
   elif [[ "$label" == 'Учитель' ]]; then
-    tap_label 'Все типы × 1';wait_text 'Составить 1 вар.';tap_label 'Составить 1 вар.';wait_text 'Вариант 1 из 1';screenshot teacher-preview
+    tap_scrolling 'Все типы × 1';wait_text 'Составить 1 вар.';tap_label 'Составить 1 вар.';wait_text 'Вариант 1 из 1';screenshot teacher-preview
     tap_label 'Ключи';wait_text 'Поделиться ключами';screenshot teacher-keys
     adb shell input keyevent 4;wait_text 'Новая работа'
   elif [[ "$label" == 'ИИ' ]]; then
-    tap_label 'Составить тест';wait_text 'Отправить';tap_label Отправить;wait_text 'Проверенный банк заданий';screenshot ai-bank-answer
+    tap_scrolling 'Составить тест';wait_text 'Отправить';tap_label Отправить;wait_text 'Проверенный банк заданий';screenshot ai-bank-answer
   fi
 done
 tap_label Настройки
