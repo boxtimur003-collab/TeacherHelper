@@ -189,13 +189,17 @@ fun App() {
             Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
                 when (screen) {
                     0 -> Column {
-                        Text(
-                            "Игра «Ударник»", Modifier.align(Alignment.End).clickable { screen = 2 }.padding(horizontal = 20.dp, vertical = 8.dp),
-                            color = ACC, fontSize = 15.sp,
-                        )
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Link("Учителю: варианты") { screen = 3 }
+                            Link("Игра «Ударник»") { screen = 2 }
+                        }
                         Box(Modifier.weight(1f)) {
                             MainScreen(prefs, cs, ready, prog, err, upd, { screen = 1 }, { drawerScope.launch { drawerState.open() } })
                         }
+                    }
+                    3 -> {
+                        BackHandler { screen = 0 }
+                        TeacherScreen { screen = 0 }
                     }
                     2 -> {
                         BackHandler { screen = 0 }
@@ -314,6 +318,7 @@ fun TurnView(t: Turn, an: Analysis?, live: String?, onReplace: (String, String) 
         if (live != null) {
             Text(if (live.isBlank()) "…" else "$live ▌", fontSize = 24.sp, lineHeight = 34.sp, color = if (live.isBlank()) MUTED else FG)
         } else if (t.answer != null) {
+            AnswerCard(t.input, t.answer) {
             // только готовый ответ; разбор — по нажатию
             SelectionContainer { Text(t.answer, fontSize = 24.sp, lineHeight = 34.sp, color = FG) }
             if (!t.details.isNullOrBlank()) {
@@ -358,6 +363,7 @@ fun TurnView(t: Turn, an: Analysis?, live: String?, onReplace: (String, String) 
                     SelectionContainer { Text(t.details.orEmpty(), fontSize = 15.sp, lineHeight = 22.sp, color = MUTED) }
                 }
             }
+            }
         } else if (an == null) {
             Text("…", color = MUTED, fontSize = 18.sp)
         } else {
@@ -383,6 +389,8 @@ fun MainScreen(
     var agent by remember { mutableStateOf(prefs.agent) }
     var task by remember { mutableStateOf(0) }
     var menu by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     // разборы текстов (id хода → (текст, разбор)); считаются по мере показа и при смене слова
     val analyses = remember { mutableStateMapOf<String, Pair<String, Analysis>>() }
     // ходы, ответ на которые ещё решается: id → то, что уже готово (показывается сразу, не дожидаясь конца)
@@ -535,7 +543,13 @@ fun MainScreen(
                     }
                     if (ready) {
                         Spacer(Modifier.height(10.dp))
-                        Text("Сфотографируйте задание, прикрепите файл или вставьте текст", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 15.sp, color = MUTED)
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            androidx.compose.material3.Button(modifier = Modifier.fillMaxWidth().height(56.dp), onClick = {
+                                photoFile.delete(); photoFile.createNewFile()
+                                shot.launch(FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", photoFile))
+                            }) { Text("📷 Сфотографировать задание", fontSize = 17.sp) }
+                            androidx.compose.material3.OutlinedButton(modifier = Modifier.fillMaxWidth().height(56.dp), onClick = { clipboard.getText()?.text?.let { send(it) } }) { Text("Вставить скопированный текст", fontSize = 17.sp) }
+                        }
                     }
                 }
             }
@@ -565,6 +579,8 @@ fun MainScreen(
             Modifier.padding(10.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(SURF).padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = Study.learn, onClick = { Study.learn = !Study.learn }, label = { Text("Помоги решить") })
+                FilterChip(selected = more, onClick = { more = !more }, label = { Text("Ещё") })
                 Box {
                     FilterChip(selected = task > 0, onClick = { menu = true }, label = { Text(if (task == 0) "Задание: авто" else Tasks.names[task]) })
                     androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -573,10 +589,12 @@ fun MainScreen(
                         }
                     }
                 }
+                if (more) {
                 FilterChip(selected = stress, onClick = { stress = !stress; prefs.stress = stress }, label = { Text("Ударения") })
                 FilterChip(selected = spell, onClick = { spell = !spell; prefs.spell = spell }, label = { Text("Орфография") })
                 FilterChip(selected = solve, onClick = { solve = !solve; prefs.solve = solve }, label = { Text("Ответ") })
                 FilterChip(selected = agent, onClick = { agent = !agent; prefs.agent = agent }, label = { Text("ИИ-агент") })
+                }
             }
             TextField(
                 value = text,
