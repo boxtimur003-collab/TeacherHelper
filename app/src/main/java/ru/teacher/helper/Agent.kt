@@ -59,6 +59,50 @@ object Agent {
         val labeled = "Локальный ИИ (черновик, проверьте):\n$generated"
         // Do not replace verified dictionary answers with probabilistic guesses.
         return if (rules != null && !hintOnly) Solver.Result(rules.answer + "\n\n" + labeled, rules.details, rules.brief)
-        else Solver.Result(labeled, rules?.details ?: "Модель Qwen 0.5B работает на устройстве без сети.")
+        else Solver.Result(labeled, rules?.details ?: "Модель Qwen 1.5B работает на устройстве без сети.")
     }
+    internal data class ChatReply(val text: String, val model: Boolean, val error: Boolean = false, val label: String = "")
+
+    /**
+     * Independent chat. Ordinary conversation and requests to create exercises go to the
+     * model; confidently solved existing exercises remain deterministic.
+     */
+    internal fun chat(ctx: Context, question: String, history: List<LocalAi.Message>, request: LocalAi.Request,
+                      status: (String) -> Unit = {}): ChatReply {
+        if (request.cancelled) return ChatReply("Остановлено", false, true)
+        AiPracticeDraft.build(question)?.let { draft -> return ChatReply(draft.text, model = false, label = draft.label) }
+        val generation = Regex("(?iu)\\b(состав[а-яё]*|придум[а-яё]*|созда[а-яё]*|сгенер[а-яё]*)\\b").containsMatchIn(question)
+        val evidence = if (!generation && Dict.ready) {
+            val cleaned = clean(question)
+            val detected = Tasks.detect(question)
+            // Do not mistake normal conversational punctuation or references to a previous
+            // exercise for a complete dictionary-based exercise.
+            if (detected != 0 || Analyzer.gapTokens(cleaned).isNotEmpty())
+                runCatching { Tasks.handle(question, detected) ?: Solver.run(cleaned, online = false) }.getOrNull()
+            else null
+        } else null
+        val note = evidence?.let { it.answer + "\n" + it.details }
+        val uncertain = note?.let {
+            Regex("(?iu)проверь|спорн|не определ|не найден|нет в словаре|не увер|автоматического ответа нет|\\?").containsMatchIn(it)
+        } ?: true
+        // Many syntax/grammar handlers are heuristics, not authoritative. Label them accordingly.
+        val type = Tasks.detect(question)
+        val dictionary = type == 4 || type in 9..12 || type == 15 || (type == 0 && Analyzer.gapTokens(question).isNotEmpty())
+        if (evidence != null && note != null && dictionary && !uncertain) {
+            return ChatReply(evidence.answer + if (evidence.details != evidence.answer) "\n\n" + evidence.details else "",
+                model = false, label = "Словари и правила")
+        }
+        val prompt = if (note != null) {
+            // Keep the user's text and evidence bounded independently so an exercise does not
+            // disappear behind an overly long dictionary result.
+            question.take(3000) + "\n\nПодсказки локальных правил (могут быть неполными):\n" + note.take(1100) +
+                "\nОбъясни ответ, не заменяя подтверждённые слова догадками."
+        } else question
+        val generated = LocalAi.reply(ctx, prompt, history, request, status)
+        if (request.cancelled) return ChatReply("Остановлено", false, true)
+        if (generated.text != null) return ChatReply(generated.text, model = true, label = "Локальный ИИ · проверьте ответ")
+        if (note != null) return ChatReply(note + "\n\n" + generated.error.orEmpty(), false, label = "Подсказки словарей и правил")
+        return ChatReply(generated.error ?: "Модель недоступна.", false, true)
+    }
+
 }

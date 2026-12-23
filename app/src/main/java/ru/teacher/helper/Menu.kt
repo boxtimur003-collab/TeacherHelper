@@ -23,31 +23,23 @@ import androidx.compose.ui.unit.sp
 @Composable
 private fun Page(title: String, onBack: (() -> Unit)?, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (onBack != null) Link("Назад", onBack)
-        Text(title, fontSize = 30.sp, fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
+        if (onBack != null) SectionHeader(title, "Словарная практика", onBack)
+        else Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight=FontWeight.Bold)
         content()
     }
 }
 
-/** Строка меню: название и что внутри, разделены линией, как в тетради. */
 @Composable
 private fun Item(title: String, about: String, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp)) {
-        Text(title, fontSize = 21.sp, color = MaterialTheme.colorScheme.onBackground)
-        Text(about, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedCard(onClick=onClick, modifier=Modifier.fillMaxWidth(), colors=CardDefaults.outlinedCardColors(containerColor=MaterialTheme.colorScheme.surface)) {
+        Row(Modifier.padding(16.dp), verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style=MaterialTheme.typography.titleMedium, fontWeight=FontWeight.SemiBold)
+                Text(about, style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("›", fontSize=26.sp, color=MaterialTheme.colorScheme.primary)
+        }
     }
-    HorizontalDivider()
-}
-
-@Composable
-fun HomeScreen(open: (Int) -> Unit) = Page("Помощник по русскому", null) {
-    Item("Дуэль", "Двое за одним телефоном отвоёвывают экран") { open(12) }
-    Item("Мои ошибки", "Слова, которые стоит повторить") { open(13) }
-    Item("Решить задание", "Напечатать или вставить текст") { open(4) }
-    Item("Фото и история", "Снять задание, открыть прошлые ответы") { open(5) }
-    Item("Игры", "Ударения, приставки, Н и НН") { open(6) }
-    Item("Учителю", "Варианты с ключами") { open(3) }
-    Item("Настройки", "Обновления приложения") { open(1) }
 }
 
 /** Ввод задания: крупное поле и кнопки для пропусков и пометок. */
@@ -84,6 +76,8 @@ fun GamesScreen(onBack: () -> Unit, open: (Int) -> Unit) = Page("Трениро�
     Item("Ы или И", "${TrainingBank.questions("ы/и").size} слов • после приставок") { open(9) }
     Item("Ъ или Ь", "${TrainingBank.questions("ъ/ь").size} слов • разделительные знаки") { open(10) }
     Item("Н или НН", "${TrainingBank.questions("н/нн").size} слов • прилагательные и причастия") { open(11) }
+    Item("Мои ошибки", "Повторите слова, в которых ошибались") { open(13) }
+    Item("Дуэль", "Тренировка вдвоём") { open(12) }
     Item("Словарные слова", "${TrainingBank.questions("словарные").size} слов • сложное написание") { open(15) }
 }
 

@@ -13,11 +13,12 @@ tar -xzf "$tmp/llama.tar.gz" -C "$tmp"
 rm -rf "$dest/llama"
 mv "$tmp/llama.cpp-b5046" "$dest/llama"
 cp "$dest/llama/LICENSE" "$assets/llama-LICENSE.txt"
-base=https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67
-model="$assets/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-if ! echo "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  $model" | sha256sum -c --status; then
-    curl -fL --retry 3 --connect-timeout 20 --max-time 900 "$base/qwen2.5-0.5b-instruct-q4_k_m.gguf?download=true" -o "$tmp/model.gguf"
-    echo "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  $tmp/model.gguf" | sha256sum -c
+base=https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9
+rm -f "$assets/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+model="$assets/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+if ! echo "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  $model" | sha256sum -c --status; then
+    curl -fL --retry 3 --connect-timeout 20 --max-time 1200 "$base/qwen2.5-1.5b-instruct-q4_k_m.gguf?download=true" -o "$tmp/model.gguf"
+    echo "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  $tmp/model.gguf" | sha256sum -c
     mv "$tmp/model.gguf" "$model"
 fi
 curl -fL --retry 3 "$base/LICENSE" -o "$assets/qwen-LICENSE.txt"
