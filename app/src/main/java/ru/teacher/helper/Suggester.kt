@@ -42,6 +42,11 @@ object Suggester {
      * и перепрыгиваем целые ветки, где расстояние уже слишком велико.
      */
     private fun fuzzy(words: SortedFile, q: CharArray, maxCost: Int, from: Int, to: Int, out: MutableMap<String, Int>, cap: Int) {
+        // C++ processes the mapped file directly; the Kotlin implementation remains a safe fallback.
+        NativeCore.fuzzy(words.nativeBuffer, String(q), maxCost, from, to, out.keys.toTypedArray(), cap)?.let { hits ->
+            for (hit in hits) out[hit.substring(1)] = hit[0].code - 1
+            return
+        }
         val n = q.size
         val del = IntArray(n + 1)
         for (j in 1..n) del[j] = if ((j >= 2 && q[j - 1] == q[j - 2]) || q[j - 1] == 'ь' || q[j - 1] == 'ъ') 1 else 2
@@ -119,7 +124,9 @@ object Suggester {
             val k = c.toString()
             words.lowerBound(k.toByteArray(Charsets.UTF_8)) to words.prefixEnd(k)
         }
-        fun good(limit: Int) = found.count { (w, c) -> c + (if (stress.contains(w)) 0 else 2) <= limit && w != l }
+        val commonCache = HashMap<String, Boolean>()
+        fun isCommon(w: String) = commonCache.getOrPut(w) { stress.contains(w) }
+        fun good(limit: Int) = found.count { (w, c) -> c + (if (isCommon(w)) 0 else 2) <= limit && w != l }
         var budget = 2
         while (true) {
             for ((from, to) in ranges) fuzzy(words, q, budget, from, to, found, 5000)
@@ -135,7 +142,7 @@ object Suggester {
         val scored = ArrayList<Triple<String, Int, Int>>() // слово, оценка, разница длин
         for ((w, c) in found) {
             if (w.length < 2 || '-' in w) continue
-            val common = stress.contains(w)
+            val common = isCommon(w)
             scored.add(Triple(w, c + (if (common) 0 else 2), Math.abs(w.length - n)))
         }
         // 3) слитное написание двух слов: «вдоме» → «в доме». Обе части должны быть настоящими словами:
@@ -168,6 +175,10 @@ object Suggester {
         val to: Int
         if (prefix.isEmpty()) { from = 0; to = words.end } else {
             from = words.lowerBound(prefix.toByteArray(Charsets.UTF_8)); to = words.prefixEnd(prefix)
+        }
+        NativeCore.pattern(words.nativeBuffer, String(p), from, to)?.let { hits ->
+            val (common, rare) = hits.partition { stress.contains(it) }
+            return (common + rare).take(max)
         }
         val buf = CharArray(MAXW)
         val res = ArrayList<String>()

@@ -126,6 +126,11 @@ class Prefs(ctx: Context) {
 }
 
 class MainActivity : ComponentActivity() {
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= 10) LocalAi.trim()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -189,7 +194,7 @@ fun App() {
         ) {
             Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
                 val home = { screen = 0 }
-                if (screen != 0 && !drawerState.isOpen) BackHandler { screen = if (screen in 7..11) 6 else 0 }
+                if (screen != 0 && !drawerState.isOpen) BackHandler { screen = if (screen in 7..11 || screen == 15) 6 else 0 }
                 when (screen) {
                     0 -> HomeScreen { screen = it }
                     1 -> SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
@@ -201,7 +206,7 @@ fun App() {
                     12 -> DuelScreen(home)
                     13 -> MistakesScreen(home) { screen = 14 }
                     14 -> GameScreen(home, Mistakes.all(LocalContext.current))
-                    else -> LetterGame(mapOf(7 to "пре/при", 8 to "з/с", 9 to "ы/и", 10 to "ъ/ь", 11 to "н/нн").getValue(screen)) { screen = 6 }
+                    else -> LetterGame(mapOf(7 to "пре/при", 8 to "з/с", 9 to "ы/и", 10 to "ъ/ь", 11 to "н/нн", 15 to "словарные").getValue(screen)) { screen = 6 }
                 }
             }
         }
@@ -410,18 +415,18 @@ fun MainScreen(
             text = ""
             pending[id] = ""
             cs.add(Turn(id, t, null, null, useStress, useSpell, ts))
-            // «Ответ» — офлайн-решатель; «ИИ-агент» — то же плюс очистка текста от шума и сверка спорных слов по интернету
+            // «Ответ» — офлайн-решатель; «ИИ-агент» — словари плюс локальная нейросеть.
             busy = if (useAgent) "Агент ищет задание и решает…" else if (useSolve) "Решаю…" else "Проверяю…"
             val progress: (Int, Int) -> Unit = { d, n -> busy = (if (useAgent) "Агент решает… " else "Решаю… ") + "$d из $n" }
             val part: (String) -> Unit = { pending[id] = it }
             val r = withContext(Dispatchers.Default) {
-                val ege = if (useAgent || useSolve || task > 0) Tasks.handle(t, task) else null
-                if (ege != null) {
-                    Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), ege.answer, ege.details, ege.brief)
-                } else if (useAgent) {
-                    val sol = Agent.solve(t, progress, part)
+                val ege = if (!useAgent && (useSolve || task > 0)) Tasks.handle(t, task) else null
+                if (useAgent) {
+                    val sol = Agent.solve(ctx.applicationContext, t, task, progress, part) { busy = it }
                     if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details, sol.brief)
                     else Analyzer.run(t, useStress, useSpell, false)
+                } else if (ege != null) {
+                    Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), ege.answer, ege.details, ege.brief)
                 } else if (useSolve) {
                     // шум распознавания (ссылки, колонтитулы, «и.. гонять») убираем и без агента
                     val sol = Solver.run(Agent.clean(t), online = false, progress = progress, part = part)

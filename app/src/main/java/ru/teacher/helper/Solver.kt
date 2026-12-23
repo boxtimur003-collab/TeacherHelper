@@ -241,6 +241,7 @@ object Solver {
     private val NUM_LINE = Regex("^\\s*\\d+\\.?\\s*$")
 
     /** part вызывается по мере решения: в нём ответ, найденный на данный момент. */
+    @Synchronized
     fun run(text: String, online: Boolean = false, progress: ((Int, Int) -> Unit)? = null, part: ((String) -> Unit)? = null): Result? {
         cache.clear()
         this.online = online

@@ -12,6 +12,7 @@ import java.util.Locale
 /** Отсортированный (по байтам UTF-8) текстовый файл: строка = ключ[\tзначение]. Поиск бинарный, без загрузки в память. */
 class SortedFile(private val buf: MappedByteBuffer) {
     private val size: Int = buf.capacity()
+    internal val nativeBuffer: MappedByteBuffer get() = buf
 
     private fun lineStart(p: Int): Int {
         var i = p
