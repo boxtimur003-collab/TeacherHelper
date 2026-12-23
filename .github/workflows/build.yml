@@ -2,7 +2,7 @@ name: Build TeacherHelper
 
 on:
   push:
-    branches: [main, teacher-redesign-20261223]
+    branches: [main, teacher-background-updates-20261223]
   workflow_dispatch:
 
 permissions:
@@ -22,15 +22,15 @@ jobs:
       TEACHER_QA: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Materialize reviewed redesign sources
-        if: github.ref == 'refs/heads/teacher-redesign-20261223'
+      - name: Materialize updater sources
+        if: github.ref == 'refs/heads/teacher-background-updates-20261223'
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path, PurePosixPath
           import hashlib, zipfile, subprocess
-          p=Path('teacherhelper-redesign.zip')
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=='ea41a9e01fc9c83a16489c3227ec66dd2b099f7a1e203c822f8e5a976277be0b'
+          p=Path('teacherhelper-background-updates.zip')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='641ab164158a474784323efd114be017e37f3dc8cda974d1a531bf62f1f69e1b'
           with zipfile.ZipFile(p) as z:
               for name in z.namelist():
                   q=PurePosixPath(name)
@@ -44,8 +44,8 @@ jobs:
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Materialize reviewed TeacherHelper redesign [skip ci]"
-            git push origin HEAD:refs/heads/teacher-redesign-20261223
+            git commit -m "Materialize background updater [skip ci]"
+            git push origin HEAD:refs/heads/teacher-background-updates-20261223
           fi
       - uses: actions/setup-java@v4
         with:
@@ -108,7 +108,7 @@ jobs:
 
   ui-smoke:
     needs: build
-    if: github.ref == 'refs/heads/teacher-redesign-20261223'
+    if: github.ref == 'refs/heads/teacher-background-updates-20261223'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -125,8 +125,8 @@ jobs:
           echo no | avdmanager create avd --force -n teacherqa -k 'system-images;android-34;google_apis;x86_64'
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
           "$ANDROID_HOME/emulator/emulator" -avd teacherqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > emulator.log 2>&1 &
-          unzip -p teacherhelper-redesign.zip tools/qa-ui.sh > "$RUNNER_TEMP/qa-ui.sh"
-          timeout 420 bash "$RUNNER_TEMP/qa-ui.sh"
+          unzip -p teacherhelper-background-updates.zip tools/qa-update.sh > "$RUNNER_TEMP/qa-ui.sh"
+          timeout 900 bash "$RUNNER_TEMP/qa-ui.sh"
       - name: Save QA screenshots and log
         if: always()
         uses: actions/upload-artifact@v4
@@ -214,7 +214,7 @@ jobs:
           body: |
             sha: ${{ github.sha }}
             Android 9+ (API 28+) — rotated signing key with verified lineage.
-            Four independent sections: photo multitool, practice, teacher builder and local Qwen 2.5 1.5B AI. New design, themes, partial updates.
+            Background downloads across rotations, finished-update notification and selective cleanup. Local Qwen 2.5 1.5B and partial updates preserved.
           files: release-files/*
           fail_on_unmatched_files: true
           make_latest: true

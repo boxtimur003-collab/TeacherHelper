@@ -1,6 +1,7 @@
 package ru.teacher.helper
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -46,6 +47,15 @@ class Prefs(ctx: Context) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var openUpdates by mutableIntStateOf(0)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if(intent.getBooleanExtra(UpdateDownloadService.OPEN_UPDATES,false)) {
+            intent.removeExtra(UpdateDownloadService.OPEN_UPDATES)
+            openUpdates++
+        }
+    }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= 10) LocalAi.trim()
@@ -53,6 +63,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if(intent.getBooleanExtra(UpdateDownloadService.OPEN_UPDATES,false)) {
+            intent.removeExtra(UpdateDownloadService.OPEN_UPDATES)
+            openUpdates++
+        }
         enableEdgeToEdge()
         setContent {
             val prefs = remember { Prefs(applicationContext) }
@@ -70,7 +84,7 @@ class MainActivity : ComponentActivity() {
                 App(prefs, theme, accent, motion,
                     { prefs.theme = it; theme = it },
                     { prefs.accent = it; accent = it },
-                    { prefs.motion = it; motion = it })
+                    { prefs.motion = it; motion = it }, openUpdates)
             }
         }
     }
@@ -81,9 +95,10 @@ private val tabs = listOf(0 to "Главная", 4 to "Фото", 16 to "Тес�
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
-        onTheme: (String) -> Unit, onAccent: (String) -> Unit, onMotion: (Boolean) -> Unit) {
+        onTheme: (String) -> Unit, onAccent: (String) -> Unit, onMotion: (Boolean) -> Unit, openUpdates: Int = 0) {
     val ctx = LocalContext.current
-    var screen by rememberSaveable { mutableStateOf(0) }
+    var screen by rememberSaveable { mutableStateOf(if(openUpdates>0)1 else 0) }
+    LaunchedEffect(openUpdates) { if(openUpdates>0) screen=1 }
     var ready by remember { mutableStateOf(Dict.ready) }
     var prog by remember { mutableStateOf(0) }
     var err by remember { mutableStateOf("") }

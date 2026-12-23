@@ -1,5 +1,11 @@
 package ru.teacher.helper
 
+import android.Manifest
+import android.os.Build
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -34,34 +40,58 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
     var advanced by remember { mutableStateOf(false) }
     var showToken by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf<Int?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var cleaning by remember { mutableStateOf(false) }
+    val transfer by remember(ctx) { UpdateDownloads.observe(ctx.applicationContext) }.collectAsState()
+    val downloading = transfer.phase == DownloadPhase.DOWNLOADING
+    val ready = transfer.phase == DownloadPhase.READY
+    val busy = checking || cleaning || downloading
+    val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if(!granted) status="Скачивание продолжится, но уведомление отключено. Следите за прогрессом здесь."
+    }
     var failure by remember { mutableStateOf(false) }
     val colors=MaterialTheme.colorScheme
     val validRepo = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matches(repo.trim())
     fun check() {
         if (busy || !validRepo) return
         scope.launch {
-            busy=true; status="Проверяем обновления…"; failure=false
+            checking=true; status="Проверяем обновления…"; failure=false
             try {
                 val r=withContext(Dispatchers.IO){ Updater.check(repo.trim(),token.trim(),BuildConfig.GIT_SHA) }
                 onUpdate(r)
                 status=when {r.available -> "Доступна новая версия";r.building -> "Новая сборка ещё готовится";else -> "Установлена последняя версия"}
             } catch (e: CancellationException) {throw e}
             catch (e: Exception) {failure=true;status="Не удалось проверить: ${e.message.orEmpty().take(200)}"}
-            finally {busy=false}
+            finally {checking=false}
         }
     }
-    fun install(info: UpdateInfo) {
-        val url=info.assetUrl ?: return
+    fun downloadOrInstall() {
         if (busy) return
-        scope.launch {
-            busy=true;progress=0;failure=false;status="Скачивание обновления"
+        if (ready) {
+            val apk=UpdateDownloads.readyFile(ctx) ?: return
             try {
-                val f=withContext(Dispatchers.IO){ Updater.download(ctx,url,token.trim()){ progress=it.coerceIn(0,100) } }
-                status=if(Updater.install(ctx,f)) "Открылось окно установки Android" else "Разрешите установку из этого приложения и нажмите «Установить» снова."
-            } catch(e: CancellationException){throw e} catch(e: Exception){failure=true;status="Ошибка обновления: ${e.message.orEmpty().take(200)}"}
-            finally {progress=null;busy=false}
+                status=if(Updater.install(ctx,apk)) "Открылось окно установки Android" else "Разрешите установку из этого приложения и нажмите «Установить» снова."
+                failure=false
+            } catch(e:Exception){failure=true;status="Не удалось открыть установку: ${e.message.orEmpty().take(180)}"}
+            return
+        }
+        val info=update ?: return
+        if(UpdateDownloads.begin(ctx.applicationContext,info,repo.trim())) {
+            failure=false;status=""
+            if(Build.VERSION.SDK_INT>=33 && ContextCompat.checkSelfPermission(ctx,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+    fun cleanup() {
+        if(busy) return
+        scope.launch {
+            cleaning=true;failure=false
+            try {
+                val freed=withContext(Dispatchers.IO){UpdateDownloads.cleanup(ctx.applicationContext)}
+                status=if(freed>0) "Освобождено ${android.text.format.Formatter.formatFileSize(ctx,freed)}" else "Лишних установочных файлов нет"
+            } catch(e:Exception){failure=true;status="Ошибка очистки: ${e.message.orEmpty().take(180)}"}
+            finally {cleaning=false}
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
@@ -93,14 +123,24 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                 }
                 SettingSwitch("Автоматическая проверка","При запуске приложения",auto){auto=it;prefs.auto=it}
                 Text("Если доступно частичное обновление, загружаются только изменённые части APK. Android проверит подпись перед установкой.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-                if(update?.available==true) Button(onClick={install(update)},enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Установить обновление")}
-                if(busy && progress==null) LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
-                progress?.let { LinearProgressIndicator(progress={it/100f},modifier=Modifier.fillMaxWidth());Text("Загружено $it%",style=MaterialTheme.typography.bodySmall) }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(update?.available==true || ready || downloading) Button(onClick=::downloadOrInstall,enabled=!busy,modifier=Modifier.weight(1f).heightIn(min=48.dp)){
+                        Text(if(ready) "Установить" else if(downloading) "Скачивание" else "Обновить")
+                    }
+                    OutlinedButton(onClick=::cleanup,enabled=!busy,modifier=Modifier.weight(1f).heightIn(min=48.dp)) {Text("Удалить лишнее")}
+                }
+                if(checking || cleaning) LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+                if(downloading) {
+                    LinearProgressIndicator(progress={transfer.progress/100f},modifier=Modifier.fillMaxWidth())
+                    Text("Загружено ${transfer.progress}% · скачивание продолжится в фоне",style=MaterialTheme.typography.bodySmall)
+                }
+                if(transfer.message.isNotBlank()) Text(transfer.message,color=if(transfer.phase==DownloadPhase.FAILED)colors.error else colors.primary,style=MaterialTheme.typography.bodyMedium)
+                Text("Очистка удаляет старый APK и неполные загрузки. Готовое обновление, чаты, словари и действующая ИИ-модель остаются.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                 if(status.isNotBlank()) Text(status,color=if(failure)colors.error else colors.primary,style=MaterialTheme.typography.bodyMedium)
                 TextButton(onClick={advanced=!advanced}){Text(if(advanced)"Скрыть дополнительные параметры" else "Дополнительные параметры")}
                 if(advanced){
-                    OutlinedTextField(repo,{repo=it;prefs.repo=it.trim();onUpdate(null)},label={Text("GitHub: владелец/репозиторий")},singleLine=true,isError=!validRepo,modifier=Modifier.fillMaxWidth())
-                    OutlinedTextField(token,{token=it;prefs.token=it.trim();onUpdate(null)},label={Text("Токен (для закрытого репозитория)")},singleLine=true,visualTransformation=if(showToken)VisualTransformation.None else PasswordVisualTransformation(),trailingIcon={TextButton(onClick={showToken=!showToken}){Text(if(showToken)"Скрыть" else "Показать")}},modifier=Modifier.fillMaxWidth())
+                    OutlinedTextField(repo,{repo=it;prefs.repo=it.trim();onUpdate(null)},enabled=!downloading,label={Text("GitHub: владелец/репозиторий")},singleLine=true,isError=!validRepo,modifier=Modifier.fillMaxWidth())
+                    OutlinedTextField(token,{token=it;prefs.token=it.trim();onUpdate(null)},enabled=!downloading,label={Text("Токен (для закрытого репозитория)")},singleLine=true,visualTransformation=if(showToken)VisualTransformation.None else PasswordVisualTransformation(),trailingIcon={TextButton(onClick={showToken=!showToken}){Text(if(showToken)"Скрыть" else "Показать")}},modifier=Modifier.fillMaxWidth())
                     Text("Токен для публичного TeacherHelper не нужен.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     update?.commits?.take(10)?.forEach{c->Column(Modifier.padding(vertical=4.dp)){Text(c.msg,style=MaterialTheme.typography.bodyMedium);Text("${c.sha.take(7)} · ${c.date}",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)}}
                 }
