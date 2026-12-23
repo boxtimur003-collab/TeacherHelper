@@ -30,7 +30,7 @@ jobs:
           from pathlib import Path, PurePosixPath
           import hashlib, zipfile, subprocess
           p=Path('teacherhelper-redesign.zip')
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=='07808a3d9d0be65a538642934ce4cb3a555ae8742fb8a8bea9718c438a73be4c'
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='ea41a9e01fc9c83a16489c3227ec66dd2b099f7a1e203c822f8e5a976277be0b'
           with zipfile.ZipFile(p) as z:
               for name in z.namelist():
                   q=PurePosixPath(name)
