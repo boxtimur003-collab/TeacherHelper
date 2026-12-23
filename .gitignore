@@ -5,3 +5,7 @@ local.properties
 *.iml
 /app/src/main/cpp/vendor/
 /app/src/main/assets/local-ai/
+
+*.p12
+*.jks
+*.keystore

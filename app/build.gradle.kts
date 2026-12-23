@@ -6,8 +6,6 @@ plugins {
 
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 val qa = System.getenv("TEACHER_QA") == "1"
-val signingPath = System.getenv("TEACHER_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
-val signingPassword = System.getenv("TEACHER_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "ru.teacher.helper"
@@ -23,7 +21,7 @@ android {
 
     defaultConfig {
         applicationId = "ru.teacher.helper"
-        minSdk = 26
+        minSdk = if (qa) 26 else 28
         targetSdk = 34
         versionCode = runNumber
         versionName = "1.0.$runNumber"
@@ -33,33 +31,16 @@ android {
         buildConfigField("String", "DEFAULT_REPO", "\"${if (qa) "" else (System.getenv("GITHUB_REPOSITORY") ?: "")}\"")
     }
 
-    signingConfigs {
-        if (!qa && signingPath != null && signingPassword != null) {
-            create("fixed") {
-                storeFile = file(signingPath)
-                storePassword = signingPassword
-                keyAlias = System.getenv("TEACHER_KEY_ALIAS") ?: "key"
-                keyPassword = System.getenv("TEACHER_KEY_PASSWORD") ?: signingPassword
-                storeType = "pkcs12"
-            }
-        }
-    }
-
     buildTypes {
         debug {
             if (qa) {
                 applicationIdSuffix = ".qa"
                 versionNameSuffix = "-qa"
-            } else if (signingPath != null && signingPassword != null) {
-                signingConfig = signingConfigs.getByName("fixed")
             }
         }
-        release {
-            if (!qa && signingPath != null && signingPassword != null) {
-                signingConfig = signingConfigs.getByName("fixed")
-            }
-            isMinifyEnabled = false
-        }
+        // Production is deliberately unsigned here. An isolated CI job signs it
+        // using the protected environment and verified signing lineage.
+        release { isMinifyEnabled = false }
     }
 
     buildFeatures {
