@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,14 +17,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val CHALK = Color(0xFF1B2440)
-private val YELLOW = Color(0xFF1F4FBF)
-private val RED = Color(0xFFC0392B)
 
 /** «Ударник»: нажмите на ударную гласную. Слово с ошибкой вернётся через три хода. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GameScreen(onBack: () -> Unit, words: List<String> = Ege.words) {
+    val CHALK = MaterialTheme.colorScheme.onBackground
+    val YELLOW = MaterialTheme.colorScheme.primary
+    val RED = MaterialTheme.colorScheme.error
     val ctx = LocalContext.current
     val prefs = ctx.getSharedPreferences("game", Context.MODE_PRIVATE)
     val queue = remember { mutableStateListOf<String>().apply { addAll(words.shuffled()) } }
@@ -58,7 +59,7 @@ fun GameScreen(onBack: () -> Unit, words: List<String> = Ege.words) {
                     }
                     Box(
                         Modifier.padding(2.dp).clip(RoundedCornerShape(6.dp))
-                            .background(if (vowel) Color(0x221F4FBF) else Color.Transparent)
+                            .background(if (vowel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                             .clickable(enabled = vowel && !done) {
                                 picked = i
                                 Mistakes.record(ctx, word, i == right)
@@ -81,7 +82,7 @@ fun GameScreen(onBack: () -> Unit, words: List<String> = Ege.words) {
                 Spacer(Modifier.height(16.dp))
                 Text(
                     "Следующее слово",
-                    Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFFC9D6F5))
+                    Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer)
                         .clickable {
                             val w = queue.removeAt(0)
                             if (!ok) queue.add(minOf(3, queue.size), w)

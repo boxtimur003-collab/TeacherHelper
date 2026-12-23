@@ -2,7 +2,7 @@ name: Build TeacherHelper
 
 on:
   push:
-    branches: [main, teacher-optimization-20261223]
+    branches: [main, teacher-redesign-20261223]
   workflow_dispatch:
 
 permissions:
@@ -22,15 +22,15 @@ jobs:
       TEACHER_QA: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Materialize reviewed sources on the optimization branch
-        if: github.ref == 'refs/heads/teacher-optimization-20261223'
+      - name: Materialize reviewed redesign sources
+        if: github.ref == 'refs/heads/teacher-redesign-20261223'
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path, PurePosixPath
           import hashlib, zipfile, subprocess
-          p=Path('teacherhelper-optimization-v2.zip')
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=='a7f501a5f3b113e9e861226b042aa930976c2fc38c5613090c134531348b5eb7'
+          p=Path('teacherhelper-redesign.zip')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='ea41a9e01fc9c83a16489c3227ec66dd2b099f7a1e203c822f8e5a976277be0b'
           with zipfile.ZipFile(p) as z:
               for name in z.namelist():
                   q=PurePosixPath(name)
@@ -44,8 +44,8 @@ jobs:
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Materialize secure TeacherHelper release sources [skip ci]"
-            git push origin HEAD:refs/heads/teacher-optimization-20261223
+            git commit -m "Materialize reviewed TeacherHelper redesign [skip ci]"
+            git push origin HEAD:refs/heads/teacher-redesign-20261223
           fi
       - uses: actions/setup-java@v4
         with:
@@ -80,11 +80,11 @@ jobs:
           import zipfile,hashlib
           with zipfile.ZipFile('TeacherHelper.apk') as z:
               names=set(z.namelist())
-              path='assets/local-ai/qwen2.5-0.5b-instruct-q4_k_m.gguf'
-              assert z.getinfo(path).file_size==491400032
+              path='assets/local-ai/qwen2.5-1.5b-instruct-q4_k_m.gguf'
+              assert z.getinfo(path).file_size==1117320736
               assert z.getinfo(path).compress_type==zipfile.ZIP_STORED
               with z.open(path) as f:
-                  assert hashlib.file_digest(f,'sha256').hexdigest()=='74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'
+                  assert hashlib.file_digest(f,'sha256').hexdigest()=='6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e'
               for abi in ('arm64-v8a','x86_64'):
                   for lib in ('teacher_core','teacher_ai'):
                       assert f'lib/{abi}/lib{lib}.so' in names,(abi,lib)
@@ -105,6 +105,37 @@ jobs:
           path: TeacherHelper.apk
           if-no-files-found: error
           compression-level: 0
+
+  ui-smoke:
+    needs: build
+    if: github.ref == 'refs/heads/teacher-redesign-20261223'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - uses: actions/download-artifact@v4
+        with:
+          name: TeacherHelper-QA
+      - name: Set up Android virtual device
+        run: |
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > emulator.log 2>&1 &
+          unzip -p teacherhelper-redesign.zip tools/qa-ui.sh > "$RUNNER_TEMP/qa-ui.sh"
+          timeout 420 bash "$RUNNER_TEMP/qa-ui.sh"
+      - name: Save QA screenshots and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-UI-smoke
+          path: |
+            ui-smoke/
+            emulator.log
+          if-no-files-found: warn
 
   sign-publish:
     needs: build
@@ -164,6 +195,10 @@ jobs:
           cp TeacherHelper.apk release-files/
           if gh release download --repo "$GITHUB_REPOSITORY" --pattern 'TeacherHelper.apk' --dir previous; then
             python3 tools/apk_delta.py previous/TeacherHelper.apk TeacherHelper.apk --out-dir release-files
+            for patch in release-files/*.thdelta; do
+              [ -f "$patch" ] || continue
+              if [ "$(stat -c%s "$patch")" -ge "$(stat -c%s TeacherHelper.apk)" ]; then rm "$patch"; fi
+            done
           fi
       - name: Upload signed artifacts
         uses: actions/upload-artifact@v4
@@ -179,7 +214,7 @@ jobs:
           body: |
             sha: ${{ github.sha }}
             Android 9+ (API 28+) — rotated signing key with verified lineage.
-            Local Qwen AI, C++ acceleration, partial APK updates, expanded training.
+            Four independent sections: photo multitool, practice, teacher builder and local Qwen 2.5 1.5B AI. New design, themes, partial updates.
           files: release-files/*
           fail_on_unmatched_files: true
           make_latest: true
