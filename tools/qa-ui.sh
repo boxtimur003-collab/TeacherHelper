@@ -28,8 +28,8 @@ function wait_text() {
   for n in $(seq 1 12); do
     if dump_ui && python3 - "$query" <<'PY'
 import sys,xml.etree.ElementTree as ET
-q=sys.argv[1];r=ET.parse('ui-smoke/current.xml').getroot()
-sys.exit(0 if any(q in (n.get('text','')+' '+n.get('content-desc','')) for n in r.iter('node')) else 1)
+q=" ".join(sys.argv[1].split());r=ET.parse('ui-smoke/current.xml').getroot()
+sys.exit(0 if any(q in ' '.join((n.get('text','')+' '+n.get('content-desc','')).split()) for n in r.iter('node')) else 1)
 PY
     then success=1;break;fi
     sleep 2
@@ -40,11 +40,11 @@ function tap_label() {
   dump_ui || return 1
   read -r x y < <(python3 - "$1" <<'PY'
 import sys,xml.etree.ElementTree as ET,re
-r=ET.parse('ui-smoke/current.xml').getroot();q=sys.argv[1]
+r=ET.parse('ui-smoke/current.xml').getroot();q=" ".join(sys.argv[1].split())
 # Prefer exact semantics and displayed bounds; bottom-most matching label is the nav item.
-ns=[n for n in r.iter('node') if q in (n.get('text'),n.get('content-desc')) and len(re.findall(r'\d+',n.get('bounds','')))==4]
-if not ns: ns=[n for n in r.iter('node') if q in (n.get('text','')+' '+n.get('content-desc','')) and len(re.findall(r'\d+',n.get('bounds','')))==4]
-if not ns: raise SystemExit('Missing control '+q)
+ns=[n for n in r.iter('node') if q in (' '.join(n.get('text','').split()),' '.join(n.get('content-desc','').split())) and len(re.findall(r'\d+',n.get('bounds','')))==4]
+if not ns: ns=[n for n in r.iter('node') if q in ' '.join((n.get('text','')+' '+n.get('content-desc','')).split()) and len(re.findall(r'\d+',n.get('bounds','')))==4]
+if not ns: raise SystemExit('Missing control '+q+'; visible labels: '+repr([n.get('text') or n.get('content-desc') for n in r.iter('node') if n.get('text') or n.get('content-desc')])[:1800])
 def box(n):return list(map(int,re.findall(r'\d+',n.get('bounds'))))
 a,b,c,d=box(max(ns,key=lambda n:box(n)[1]));print((a+c)//2,(b+d)//2)
 PY
@@ -55,7 +55,7 @@ PY
 function tap_scrolling() {
   for n in 1 2 3 4; do
     if tap_label "$1"; then return 0; fi
-    adb shell input swipe 500 1650 500 900 350
+    adb shell input swipe 500 1200 500 600 350
   done
   echo "Control not found after scrolling: $1" >&2
   return 1

@@ -214,6 +214,10 @@ fun AiChatScreen(onBack: () -> Unit) {
         }
 
         if (turns.isEmpty()) {
+            FilledTonalButton(
+                onClick = { draft = "Составь 5 заданий по запятым с ключом ответов." },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp)
+            ) { Text("Составить тест", fontWeight = FontWeight.SemiBold) }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
@@ -225,7 +229,6 @@ fun AiChatScreen(onBack: () -> Unit) {
                 items(listOf(
                     "Решить задание" to "Помоги решить задание ЕГЭ по русскому языку: ",
                     "Объяснить правило" to "Объясни, когда пишется Н и НН, с примерами.",
-                    "Составить тест" to "Составь 5 заданий по запятым с ключом ответов.",
                     "Подготовиться к ОГЭ" to "Как подготовиться к ОГЭ по русскому языку? Составь короткий план."
                 )) { (label, query) ->
                     OutlinedCard(onClick = { draft = query }, modifier = Modifier.fillMaxWidth(),
