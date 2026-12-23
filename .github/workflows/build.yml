@@ -1,47 +1,130 @@
-name: Build APK
+name: Build TeacherHelper
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, teacher-optimization-20261223]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: teacher-helper-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 50
+    env:
+      TEACHER_QA: ${{ github.ref == 'refs/heads/teacher-optimization-20261223' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
-
+      - name: Materialize reviewed sources on the optimization branch
+        if: github.ref == 'refs/heads/teacher-optimization-20261223'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import hashlib, zipfile, subprocess
+          p=Path('teacherhelper-optimization.zip')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='3914902fb09ae5ae6f3de2f0c8f5616249faac101b8df473a01a869c4580e155'
+          with zipfile.ZipFile(p) as z:
+              for name in z.namelist():
+                  q=PurePosixPath(name)
+                  assert not q.is_absolute() and '..' not in q.parts and q.parts[0] in ('app','tests','tools','.gitignore','README.md')
+                  assert not name.endswith(('.p12','.apk','.gguf','.jar'))
+              z.extractall('.')
+              subprocess.run(['git','add','--',*z.namelist()],check=True)
+          PY
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Materialize reviewed TeacherHelper optimization sources [skip ci]"
+            git push origin HEAD:refs/heads/teacher-optimization-20261223
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-
+      - name: Set up Android NDK and CMake
+        run: sdkmanager "platforms;android-34" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Unpack dictionaries
         run: gunzip app/src/main/assets/words.txt.gz app/src/main/assets/stress.txt.gz app/src/main/assets/freq.txt.gz app/src/main/assets/morph.txt.gz
-
-      - name: Build
+      - name: Fetch and verify local model and engine
+        run: bash tools/prepare-local-ai.sh
+      - name: Configure production signing only from protected secrets
+        if: env.TEACHER_QA == '0'
+        env:
+          KEY_B64: ${{ secrets.TEACHER_KEYSTORE_BASE64 }}
+          KEY_PASS: ${{ secrets.TEACHER_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEY_B64" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Protected Android signing key not configured. No production release will be created."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/teacher-release.p12"
+          printf 'TEACHER_KEYSTORE_PATH=%s\nTEACHER_KEYSTORE_PASSWORD=%s\n' "$RUNNER_TEMP/teacher-release.p12" "$KEY_PASS" >> "$GITHUB_ENV"
+      - name: Build APK
         run: gradle --no-daemon assembleDebug
-
-      - name: Prepare APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk TeacherHelper.apk
-
-      - uses: actions/upload-artifact@v4
+      - name: Verify native libraries, model and APK signature
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk TeacherHelper.apk
+          python3 - <<'PY'
+          import zipfile,hashlib
+          with zipfile.ZipFile('TeacherHelper.apk') as z:
+              names=set(z.namelist())
+              path='assets/local-ai/qwen2.5-0.5b-instruct-q4_k_m.gguf'
+              assert z.getinfo(path).file_size==491400032
+              assert z.getinfo(path).compress_type==zipfile.ZIP_STORED
+              with z.open(path) as f:
+                  assert hashlib.file_digest(f,'sha256').hexdigest()=='74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'
+              for abi in ('arm64-v8a','x86_64'):
+                  for lib in ('teacher_core','teacher_ai'):
+                      assert f'lib/{abi}/lib{lib}.so' in names,(abi,lib)
+          PY
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose TeacherHelper.apk
+      - name: Upload QA APK
+        if: env.TEACHER_QA == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-QA
+          path: TeacherHelper.apk
+          if-no-files-found: error
+          compression-level: 0
+      - name: Generate optional differential update for production
+        if: env.TEACHER_QA == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p previous release-files
+          cp TeacherHelper.apk release-files/
+          if gh release download --repo "$GITHUB_REPOSITORY" --pattern 'TeacherHelper.apk' --dir previous; then
+            python3 tools/apk_delta.py previous/TeacherHelper.apk TeacherHelper.apk --out-dir release-files
+          fi
+      - name: Upload production artifacts
+        if: env.TEACHER_QA == '0'
+        uses: actions/upload-artifact@v4
         with:
           name: TeacherHelper
-          path: TeacherHelper.apk
-
-      # Релиз с APK: приложение берёт обновления отсюда
-      - uses: softprops/action-gh-release@v2
+          path: release-files/*
+          compression-level: 0
+      - name: Publish signed production release
+        if: env.TEACHER_QA == '0' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Сборка ${{ github.run_number }}
           body: "sha: ${{ github.sha }}"
-          files: TeacherHelper.apk
+          files: release-files/*
+          fail_on_unmatched_files: true
           make_latest: true
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/teacher-release.p12"
