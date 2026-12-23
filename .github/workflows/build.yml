@@ -24,7 +24,7 @@ jobs:
           gradle-version: "8.9"
 
       - name: Unpack dictionaries
-        run: gunzip app/src/main/assets/words.txt.gz app/src/main/assets/stress.txt.gz app/src/main/assets/freq.txt.gz
+        run: gunzip app/src/main/assets/words.txt.gz app/src/main/assets/stress.txt.gz app/src/main/assets/freq.txt.gz app/src/main/assets/morph.txt.gz
 
       - name: Build
         run: gradle --no-daemon assembleDebug

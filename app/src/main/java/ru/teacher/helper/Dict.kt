@@ -119,12 +119,13 @@ object Dict {
     private lateinit var words: SortedFile
     private lateinit var stress: SortedFile
     private lateinit var freqs: SortedFile
+    private lateinit var morph: SortedFile
     @Volatile
     var ready = false
         private set
 
     /** При первом запуске копирует словари из ресурсов приложения во внутреннюю память. */
-    private val SIZES = mapOf("words.txt" to 36705857L, "stress.txt" to 12463864L, "freq.txt" to 6724397L)
+    private val SIZES = mapOf("words.txt" to 36705857L, "stress.txt" to 12463864L, "freq.txt" to 6724397L, "morph.txt" to 11301240L)
 
     /** Словари лежат в APK без сжатия и читаются прямо оттуда: копировать ничего не нужно. */
     fun init(ctx: Context, onProgress: (Int) -> Unit = {}) {
@@ -165,6 +166,7 @@ object Dict {
         stress = SortedFile(map("stress.txt"))
         onProgress(85)
         freqs = SortedFile(map("freq.txt"))
+        morph = SortedFile(map("morph.txt"))
         onProgress(100)
         ready = true
     }
@@ -218,5 +220,11 @@ object Dict {
         val t = ln.indexOf('\t')
         if (t < 0) return emptyList()
         return ln.substring(t + 1).split(',').mapNotNull { it.trim().toIntOrNull() }
+    }
+
+    /** Метки из OpenCorpora: V — глагол, G — деепричастие, O — возможна и другая часть речи. */
+    fun pos(word: String): String {
+        val s = morph.find(word.lowercase(RU))
+        return if (s < 0) "" else morph.line(s).substringAfter('\t', "")
     }
 }

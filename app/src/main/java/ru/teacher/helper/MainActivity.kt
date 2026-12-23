@@ -90,15 +90,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private val BG = Color(0xFF202126)
-private val SURF = Color(0xFF33353D)
-private val SURF2 = Color(0xFF3C3F48)
-private val FG = Color(0xFFE8EAED)
-private val MUTED = Color(0xFF9AA0A6)
-private val ACC = Color(0xFF8AB4F8)
-private val SEND = Color(0xFF3B4B8F)
-private val RED_C = Color(0xFFF28B82)
-private val GREEN_C = Color(0xFF81C995)
+private val BG = Color(0xFF17302A)
+private val SURF = Color(0xFF21423A)
+private val SURF2 = Color(0xFF2B5147)
+private val FG = Color(0xFFF1F0E8)
+private val MUTED = Color(0xFFA9BDB4)
+private val ACC = Color(0xFFF2D675)
+private val SEND = Color(0xFF3E6B5D)
+private val RED_C = Color(0xFFFF9B8F)
+private val GREEN_C = Color(0xFFA8E6A1)
 
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("p", 0)
@@ -188,7 +188,19 @@ fun App() {
         ) {
             Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
                 when (screen) {
-                    0 -> MainScreen(prefs, cs, ready, prog, err, upd, { screen = 1 }, { drawerScope.launch { drawerState.open() } })
+                    0 -> Column {
+                        Text(
+                            "Игра «Ударник»", Modifier.align(Alignment.End).clickable { screen = 2 }.padding(horizontal = 20.dp, vertical = 8.dp),
+                            color = ACC, fontSize = 15.sp,
+                        )
+                        Box(Modifier.weight(1f)) {
+                            MainScreen(prefs, cs, ready, prog, err, upd, { screen = 1 }, { drawerScope.launch { drawerState.open() } })
+                        }
+                    }
+                    2 -> {
+                        BackHandler { screen = 0 }
+                        GameScreen { screen = 0 }
+                    }
                     else -> {
                         BackHandler { screen = 0 }
                         SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
@@ -369,6 +381,8 @@ fun MainScreen(
     var spell by remember { mutableStateOf(prefs.spell) }
     var solve by remember { mutableStateOf(prefs.solve) }
     var agent by remember { mutableStateOf(prefs.agent) }
+    var task by remember { mutableStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
     // разборы текстов (id хода → (текст, разбор)); считаются по мере показа и при смене слова
     val analyses = remember { mutableStateMapOf<String, Pair<String, Analysis>>() }
     // ходы, ответ на которые ещё решается: id → то, что уже готово (показывается сразу, не дожидаясь конца)
@@ -400,7 +414,10 @@ fun MainScreen(
             val progress: (Int, Int) -> Unit = { d, n -> busy = (if (useAgent) "Агент решает… " else "Решаю… ") + "$d из $n" }
             val part: (String) -> Unit = { pending[id] = it }
             val r = withContext(Dispatchers.Default) {
-                if (useAgent) {
+                val ege = if (useAgent || useSolve || task > 0) Tasks.handle(t, task) else null
+                if (ege != null) {
+                    Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), ege.answer, ege.details, ege.brief)
+                } else if (useAgent) {
                     val sol = Agent.solve(t, progress, part)
                     if (sol != null) Analysis(AnnotatedString(t), emptyList(), emptyList(), emptyList(), sol.answer, sol.details, sol.brief)
                     else Analyzer.run(t, useStress, useSpell, false)
@@ -548,6 +565,14 @@ fun MainScreen(
             Modifier.padding(10.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(SURF).padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box {
+                    FilterChip(selected = task > 0, onClick = { menu = true }, label = { Text(if (task == 0) "Задание: авто" else Tasks.names[task]) })
+                    androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        Tasks.names.forEachIndexed { i, name ->
+                            androidx.compose.material3.DropdownMenuItem(text = { Text(name) }, onClick = { task = i; menu = false })
+                        }
+                    }
+                }
                 FilterChip(selected = stress, onClick = { stress = !stress; prefs.stress = stress }, label = { Text("Ударения") })
                 FilterChip(selected = spell, onClick = { spell = !spell; prefs.spell = spell }, label = { Text("Орфография") })
                 FilterChip(selected = solve, onClick = { solve = !solve; prefs.solve = solve }, label = { Text("Ответ") })
