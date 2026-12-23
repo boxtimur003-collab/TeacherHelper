@@ -66,7 +66,8 @@ object Ocr {
     fun run(ctx: Context, uri: Uri, onStatus: (String) -> Unit = {}): String = withTess(ctx) { t ->
         onStatus("Улучшаю изображение…")
         val src = load(ctx, uri)
-        val g = prepare(src)
+        val prepared = prepare(src)
+        val g = prepared.gray
         src.recycle()
         onStatus("Распознаю текст…")
         val a = g.toBitmap()
@@ -75,7 +76,7 @@ object Ocr {
         var best = ra
         if (ra.conf < GOOD_CONF) {
             onStatus("Уточняю распознавание…")
-            val b = binarize(g).toBitmap()
+            val b = (prepared.binary ?: binarize(g)).toBitmap()
             val rb = read(t, b)
             b.recycle()
             if (rb.conf > ra.conf) best = rb
@@ -176,7 +177,8 @@ object Ocr {
     }
 
     /** Масштаб, оттенки серого, растяжение контраста, переворот тёмного фона, исправление наклона. */
-    private fun prepare(src: Bitmap): Gray {
+    private class Prepared(val gray: Gray, val binary: Gray?)
+    private fun prepare(src: Bitmap): Prepared {
         // буквы должны быть достаточно крупными: мелкие фото увеличиваем, огромные уменьшаем
         val longSide = max(src.width, src.height)
         var scale = when {
@@ -193,9 +195,9 @@ object Ocr {
         var g = fromBitmap(scaled)
         if (scaled !== src) scaled.recycle()
         g = stretch(g)
-        val angle = skewAngle(binarize(g))
-        if (abs(angle) >= 0.4f) g = rotate(g, -angle)
-        return g
+        val binary = binarize(g)
+        val angle = skewAngle(binary)
+        return if (abs(angle) >= 0.4f) Prepared(rotate(g, -angle), null) else Prepared(g, binary)
     }
 
     /** Растягивает яркость между 1% и 99% и переворачивает светлый текст на тёмном. */
@@ -229,6 +231,7 @@ object Ocr {
     private fun binarize(g: Gray): Gray {
         val w = g.w
         val h = g.h
+        NativeCore.binarize(g.px, w, h)?.let { return Gray(w, h, it) }
         val w1 = w + 1
         val integ = IntArray(w1 * (h + 1))
         for (y in 1..h) {

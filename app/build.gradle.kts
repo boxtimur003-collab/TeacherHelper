@@ -5,10 +5,21 @@ plugins {
 }
 
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+val qa = System.getenv("TEACHER_QA") == "1"
+val signingPath = System.getenv("TEACHER_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val signingPassword = System.getenv("TEACHER_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "ru.teacher.helper"
     compileSdk = 34
+    ndkVersion = "27.2.12479018"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         applicationId = "ru.teacher.helper"
@@ -16,25 +27,37 @@ android {
         targetSdk = 34
         versionCode = runNumber
         versionName = "1.0.$runNumber"
+        manifestPlaceholders["appLabel"] = if (qa) "TeacherHelper QA" else "Помощник учителя"
         // Сборка запоминает коммит и репозиторий, из которых сделана
         buildConfigField("String", "GIT_SHA", "\"${System.getenv("GITHUB_SHA") ?: "local"}\"")
-        buildConfigField("String", "DEFAULT_REPO", "\"${System.getenv("GITHUB_REPOSITORY") ?: ""}\"")
+        buildConfigField("String", "DEFAULT_REPO", "\"${if (qa) "" else (System.getenv("GITHUB_REPOSITORY") ?: "")}\"")
     }
 
     signingConfigs {
-        create("fixed") {
-            storeFile = rootProject.file("release.p12")
-            storePassword = "android"
-            keyAlias = "key"
-            keyPassword = "android"
-            storeType = "pkcs12"
+        if (!qa && signingPath != null && signingPassword != null) {
+            create("fixed") {
+                storeFile = file(signingPath)
+                storePassword = signingPassword
+                keyAlias = System.getenv("TEACHER_KEY_ALIAS") ?: "key"
+                keyPassword = System.getenv("TEACHER_KEY_PASSWORD") ?: signingPassword
+                storeType = "pkcs12"
+            }
         }
     }
 
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("fixed") }
+        debug {
+            if (qa) {
+                applicationIdSuffix = ".qa"
+                versionNameSuffix = "-qa"
+            } else if (signingPath != null && signingPassword != null) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
+        }
         release {
-            signingConfig = signingConfigs.getByName("fixed")
+            if (!qa && signingPath != null && signingPassword != null) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
             isMinifyEnabled = false
         }
     }
@@ -51,7 +74,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 
     // словари читаются прямо из APK, поэтому не сжимаем
-    androidResources { noCompress += listOf("txt") }
+    androidResources { noCompress += listOf("txt", "gguf") }
 }
 
 dependencies {

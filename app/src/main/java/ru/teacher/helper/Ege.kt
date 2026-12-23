@@ -74,17 +74,9 @@ object Ege {
 
     // ---------- тренажёр: несколько вариантов с ключами ----------
 
-    // буква в [] — пропуск в задании
-    val TOPICS = linkedMapOf(
-        "пре/при" to "пр[е]красный пр[и]морский пр[и]открыть пр[е]града пр[и]шить пр[е]одолеть пр[и]родный пр[е]зирать(врага) пр[и]зирать(сироту) пр[е]емник пр[и]вередливый пр[е]пятствие пр[и]сяга пр[е]следовать пр[и]вилегия",
-        "з/с" to "бе[с]полезный бе[з]вкусный ра[с]чёт ра[з]бить и[с]пугать во[з]разить чере[с]чур ни[з]вергнуть ра[с]сказ бе[з]граничный",
-        "ы/и" to "без[ы]нтересный пред[ы]стория меж[и]нститутский сверх[и]зысканный раз[ы]грать под[ы]тожить контр[и]гра дез[и]нфекция",
-        "ъ/ь" to "об[ъ]явление п[ь]еса с[ъ]езд бул[ь]он под[ъ]ём в[ь]юга раз[ъ]яснить компан[ь]он ад[ъ]ютант интерв[ь]ю",
-        "н/нн" to "стекля[нн]ый кожа[н]ый деревя[нн]ый серебря[н]ый оловя[нн]ый ветре[н]ый карти[нн]ый гуси[н]ый жаре[н]ый купле[нн]ый ране[н]ый(боец) маринова[нн]ый",
-        "словарные" to "к[о]мпонент ак[к]омпанемент в[и]негрет пр[и]оритет инт[е]ллигенция ар[о]мат к[о]лоссальный п[а]норама эксп[е]римент прив[и]легия д[и]л[е]тант об[о]няние",
-    )
-
-    private val GAP = Regex("\\[(.+?)]")
+    val TOPICS: Map<String, String> = TrainingBank.topics.mapValues { (_, questions) ->
+        questions.joinToString(" ") { it.encoded }
+    }
 
     private fun trainer(text: String): Solver.Result? {
         val t = text.lowercase().replace('ё', 'е').trim()
@@ -93,13 +85,18 @@ object Ege {
         val topic = TOPICS.keys.firstOrNull { it.replace('ё', 'е') in t }
         val tasks = StringBuilder()
         val keys = StringBuilder()
+        val stressSets = if (topic == null) TrainingBank.groups(
+            NORM.filter { w -> w.count { it.lowercaseChar() in V } > 1 }, count, 5
+        ) else emptyList()
+        val topicSets = if (topic != null) TrainingBank.groups(TrainingBank.questions(topic), count, 8)
+            else emptyList()
         for (v in 1..count) {
             tasks.appendLine("Вариант $v")
             keys.append("Вариант $v: ")
             if (topic == null) {
                 // задание 4: пять слов, в части ударение нарочно переставлено
                 val good = (2..4).random()
-                val pool = NORM.filter { w -> w.count { it.lowercaseChar() in V } > 1 }.shuffled().take(5)
+                val pool = stressSets[v - 1]
                 tasks.appendLine("Укажите варианты, где верно выделен ударный гласный:")
                 val ans = StringBuilder()
                 val items = pool.mapIndexed { i, w ->
@@ -109,10 +106,10 @@ object Ege {
                 items.forEachIndexed { i, (w, ok) -> tasks.appendLine("${i + 1}) ${w.replace('ё', 'е').replace('Ё', 'Е')}"); if (ok) ans.append(i + 1) }
                 keys.appendLine(ans)
             } else {
-                val words = TOPICS.getValue(topic).split(' ').shuffled().take(8)
+                val words = topicSets[v - 1]
                 tasks.appendLine("Вставьте пропущенные буквы ($topic):")
-                words.forEachIndexed { i, w -> tasks.appendLine("${i + 1}) ${GAP.replace(w, "..")}") }
-                keys.appendLine(words.mapIndexed { i, w -> "${i + 1}-" + GAP.findAll(w).joinToString("") { it.groupValues[1] } }.joinToString())
+                words.forEachIndexed { i, w -> tasks.appendLine("${i + 1}) ${w.prompt}") }
+                keys.appendLine(words.mapIndexed { i, w -> "${i + 1}-${w.answer}" }.joinToString())
             }
             tasks.appendLine()
         }
