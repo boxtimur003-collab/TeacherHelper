@@ -45,7 +45,7 @@ object Syntax {
 
     /** 17, 19, 20: черновые правила по деепричастиям, «который» и союзам. */
     fun commas(n: Int, text: String): Solver.Result? {
-        val tok = Regex("\\(\\d+\\)|[А-Яа-яЁё-]+|[.!?]").findAll(text.substring(text.indexOf("(1)").coerceAtLeast(0))).map { it.value.lowercase() }.toList()
+        val tok = Regex("\\(\\d+\\)|[А-Яа-яЁё-]+|[.!?]").findAll(text.substring(text.lastIndexOfAny(charArrayOf('.', ':', '!', '?', '\n'), text.indexOf("(1)").coerceAtLeast(0)) + 1)).map { it.value.lowercase() }.toList()
         fun num(i: Int) = tok.getOrNull(i)?.takeIf { it.startsWith("(") }?.trim('(', ')')?.toIntOrNull()
         fun word(s: String) = s[0].isLetter()
         val res = sortedSetOf<Int>()

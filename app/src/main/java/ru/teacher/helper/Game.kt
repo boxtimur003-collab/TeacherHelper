@@ -16,16 +16,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val CHALK = Color(0xFFF1F0E8)
-private val YELLOW = Color(0xFFF2D675)
-private val RED = Color(0xFFFF9B8F)
+private val CHALK = Color(0xFF1B2440)
+private val YELLOW = Color(0xFF1F4FBF)
+private val RED = Color(0xFFC0392B)
 
 /** «Ударник»: нажмите на ударную гласную. Слово с ошибкой вернётся через три хода. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun GameScreen(onBack: () -> Unit) {
-    val prefs = LocalContext.current.getSharedPreferences("game", Context.MODE_PRIVATE)
-    val queue = remember { mutableStateListOf<String>().apply { addAll(Ege.words.shuffled()) } }
+fun GameScreen(onBack: () -> Unit, words: List<String> = Ege.words) {
+    val ctx = LocalContext.current
+    val prefs = ctx.getSharedPreferences("game", Context.MODE_PRIVATE)
+    val queue = remember { mutableStateListOf<String>().apply { addAll(words.shuffled()) } }
     var picked by remember { mutableStateOf<Int?>(null) }
     var streak by remember { mutableStateOf(0) }
     var best by remember { mutableStateOf(prefs.getInt("best", 0)) }
@@ -57,9 +58,10 @@ fun GameScreen(onBack: () -> Unit) {
                     }
                     Box(
                         Modifier.padding(2.dp).clip(RoundedCornerShape(6.dp))
-                            .background(if (vowel) Color(0x22FFFFFF) else Color.Transparent)
+                            .background(if (vowel) Color(0x221F4FBF) else Color.Transparent)
                             .clickable(enabled = vowel && !done) {
                                 picked = i
+                                Mistakes.record(ctx, word, i == right)
                                 if (i == right) {
                                     streak++
                                     if (streak > best) { best = streak; prefs.edit().putInt("best", best).apply() }
@@ -79,7 +81,7 @@ fun GameScreen(onBack: () -> Unit) {
                 Spacer(Modifier.height(16.dp))
                 Text(
                     "Следующее слово",
-                    Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF3E6B5D))
+                    Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFFC9D6F5))
                         .clickable {
                             val w = queue.removeAt(0)
                             if (!ok) queue.add(minOf(3, queue.size), w)

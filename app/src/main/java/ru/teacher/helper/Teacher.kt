@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun TeacherScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
-    val topics = listOf("Ударения" to "", "пре/при" to "пре/при", "з/с" to "з/с", "ы/и" to "ы/и", "ъ/ь" to "ъ/ь", "Словарные" to "словарные")
+    val topics = listOf("Ударения" to "", "пре/при" to "пре/при", "з/с" to "з/с", "ы/и" to "ы/и", "ъ/ь" to "ъ/ь", "Словарные" to "словарные", "Н и НН" to "н/нн")
     var topic by remember { mutableStateOf(0) }
     var count by remember { mutableStateOf(2) }
     var result by remember { mutableStateOf<Solver.Result?>(null) }

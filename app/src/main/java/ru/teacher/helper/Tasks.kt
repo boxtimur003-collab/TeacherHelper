@@ -18,6 +18,7 @@ object Tasks {
 
     fun detect(text: String): Int {
         val t = text.lowercase().replace('ё', 'е')
+        if (!Regex("укажите|расставьте|выпишите|выберите|определите|запишите|установите|вставьте|задани").containsMatchIn(t)) return 0
         if (Regex("\\(\\d\\)").containsMatchIn(t) && Regex("(?<![а-я])нн?(?![а-я])").containsMatchIn(t)) return 15
         return SIGNS.firstOrNull { Regex(it.second).containsMatchIn(t) }?.first ?: 0
     }

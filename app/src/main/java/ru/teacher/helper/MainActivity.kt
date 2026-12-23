@@ -90,15 +90,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private val BG = Color(0xFF17302A)
-private val SURF = Color(0xFF21423A)
-private val SURF2 = Color(0xFF2B5147)
-private val FG = Color(0xFFF1F0E8)
-private val MUTED = Color(0xFFA9BDB4)
-private val ACC = Color(0xFFF2D675)
-private val SEND = Color(0xFF3E6B5D)
-private val RED_C = Color(0xFFFF9B8F)
-private val GREEN_C = Color(0xFFA8E6A1)
+private val BG = Color(0xFFF7F9FC)
+private val SURF = Color(0xFFE6ECF6)
+private val SURF2 = Color(0xFFD5DEEF)
+private val FG = Color(0xFF1B2440)
+private val MUTED = Color(0xFF5A6480)
+private val ACC = Color(0xFF1F4FBF)
+private val SEND = Color(0xFFC9D6F5)
+private val RED_C = Color(0xFFC0392B)
+private val GREEN_C = Color(0xFF1E7D45)
 
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("p", 0)
@@ -131,7 +131,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(
-                colorScheme = darkColorScheme(
+                colorScheme = androidx.compose.material3.lightColorScheme(
                     primary = ACC, background = BG, surface = BG, onSurface = FG, onBackground = FG,
                     surfaceVariant = SURF, onSurfaceVariant = MUTED,
                 ),
@@ -145,7 +145,8 @@ fun App() {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val cs = remember { ChatsState(ctx.applicationContext) }
-    var screen by remember { mutableStateOf(0) } // 0 — чат, 1 — настройки; список чатов — боковая панель
+    var screen by remember { mutableStateOf(0) }
+    var start by remember { mutableStateOf<String?>(null) } // 0 — чат, 1 — настройки; список чатов — боковая панель
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
     var ready by remember { mutableStateOf(Dict.ready) }
@@ -177,7 +178,7 @@ fun App() {
     Box(Modifier.fillMaxSize().background(BG)) {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = screen == 0,
+            gesturesEnabled = screen == 5,
             drawerContent = {
                 ChatsDrawer(
                     cs,
@@ -187,28 +188,20 @@ fun App() {
             },
         ) {
             Box(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
+                val home = { screen = 0 }
+                if (screen != 0 && !drawerState.isOpen) BackHandler { screen = if (screen in 7..11) 6 else 0 }
                 when (screen) {
-                    0 -> Column {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Link("Учителю: варианты") { screen = 3 }
-                            Link("Игра «Ударник»") { screen = 2 }
-                        }
-                        Box(Modifier.weight(1f)) {
-                            MainScreen(prefs, cs, ready, prog, err, upd, { screen = 1 }, { drawerScope.launch { drawerState.open() } })
-                        }
-                    }
-                    3 -> {
-                        BackHandler { screen = 0 }
-                        TeacherScreen { screen = 0 }
-                    }
-                    2 -> {
-                        BackHandler { screen = 0 }
-                        GameScreen { screen = 0 }
-                    }
-                    else -> {
-                        BackHandler { screen = 0 }
-                        SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
-                    }
+                    0 -> HomeScreen { screen = it }
+                    1 -> SettingsScreen(prefs, upd, { upd = it }) { screen = 0 }
+                    2 -> GameScreen(home)
+                    3 -> TeacherScreen(home)
+                    4 -> InputScreen(home) { start = it; screen = 5 }
+                    5 -> MainScreen(prefs, cs, ready, prog, err, upd, { screen = 1 }, { drawerScope.launch { drawerState.open() } }, start) { start = null }
+                    6 -> GamesScreen(home) { screen = it }
+                    12 -> DuelScreen(home)
+                    13 -> MistakesScreen(home) { screen = 14 }
+                    14 -> GameScreen(home, Mistakes.all(LocalContext.current))
+                    else -> LetterGame(mapOf(7 to "пре/при", 8 to "з/с", 9 to "ы/и", 10 to "ъ/ь", 11 to "н/нн").getValue(screen)) { screen = 6 }
                 }
             }
         }
@@ -316,7 +309,7 @@ fun TurnView(t: Turn, an: Analysis?, live: String?, onReplace: (String, String) 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { UserBubble(t.id, t.input) }
         Spacer(Modifier.height(10.dp))
         if (live != null) {
-            Text(if (live.isBlank()) "…" else "$live ▌", fontSize = 24.sp, lineHeight = 34.sp, color = if (live.isBlank()) MUTED else FG)
+            Text(if (live.isBlank() || Study.learn) "Решаю…" else "$live ▌", fontSize = 24.sp, lineHeight = 34.sp, color = if (live.isBlank()) MUTED else FG)
         } else if (t.answer != null) {
             AnswerCard(t.input, t.answer) {
             // только готовый ответ; разбор — по нажатию
@@ -376,7 +369,7 @@ fun TurnView(t: Turn, an: Analysis?, live: String?, onReplace: (String, String) 
 @Composable
 fun MainScreen(
     prefs: Prefs, cs: ChatsState, ready: Boolean, prog: Int, err: String, upd: UpdateInfo?,
-    onSettings: () -> Unit, onHistory: () -> Unit,
+    onSettings: () -> Unit, onHistory: () -> Unit, start: String?, onStarted: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -443,6 +436,11 @@ fun MainScreen(
             busy = ""
             working = false
         }
+    }
+
+    // задание с экрана ввода решаем, когда открыты словари
+    LaunchedEffect(start, ready) {
+        if (ready && start != null) { send(start); onStarted() }
     }
 
     fun ocr(uri: Uri, pdf: Boolean = false) {

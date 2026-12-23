@@ -9,6 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Для ученика: пометка надёжности, режим «Помоги решить», смена номера и исправление ответа. */
 object Study {
@@ -17,7 +20,7 @@ object Study {
 
     fun label(answer: String) = when {
         "автоматического ответа нет" in answer -> "Это задание приложение пока не решает"
-        listOf("черновой", "провер", "спорн", "?").any { it in answer.lowercase() } -> "Проверьте: ответ неточный"
+        listOf("черновой", "не распознано", "провер", "спорн", "?").any { it in answer.lowercase() } -> "Проверьте: ответ неточный"
         else -> "Найдено по словарю или правилам. Всё равно сверьте"
     }
 }
@@ -37,6 +40,7 @@ fun AnswerCard(input: String, answer: String, content: @Composable () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var number by remember(key) { mutableStateOf(Tasks.detect(input)) }
     var other by remember(key) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val color = MaterialTheme.colorScheme.onBackground
 
     Column(Modifier.fillMaxWidth()) {
@@ -47,7 +51,10 @@ fun AnswerCard(input: String, answer: String, content: @Composable () -> Unit) {
                     DropdownMenuItem(text = { Text(name) }, onClick = {
                         menu = false
                         number = i + 1
-                        other = (Tasks.handle(input, i + 1) ?: Solver.run(Agent.clean(input)))?.answer ?: "Для этого номера ответ не найден"
+                        scope.launch {
+                            other = withContext(Dispatchers.Default) { (Tasks.handle(input, i + 1) ?: Solver.run(Agent.clean(input)))?.answer }
+                                ?: "Для этого номера ответ не найден"
+                        }
                         step = 0
                     })
                 }
