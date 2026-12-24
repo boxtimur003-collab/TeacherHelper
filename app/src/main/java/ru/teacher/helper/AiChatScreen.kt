@@ -36,7 +36,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable
 fun AiChatScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -140,9 +140,9 @@ fun AiChatScreen(onBack: () -> Unit) {
             }
         }
         if (!keyboardVisible) {
-        Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(16.dp),
+        Surface(color = colors.surface, shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Text(when(snapshot.modelState){
                     LocalAi.ModelState.READY->"На устройстве · без сети"
                     LocalAi.ModelState.BUNDLED->"Локальный ИИ · модель в сборке"
@@ -150,32 +150,28 @@ fun AiChatScreen(onBack: () -> Unit) {
                     LocalAi.ModelState.UNSUPPORTED->"Локальная модель недоступна на устройстве"
                     null->"Проверяю локальную модель…"
                 }, style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSecondaryContainer, fontWeight = FontWeight.SemiBold)
-                Text(LocalAi.MODEL_NAME, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+                    color = colors.onSurface, fontWeight = FontWeight.SemiBold)
+                Text(LocalAi.MODEL_NAME, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 if(snapshot.modelState==LocalAi.ModelState.DOWNLOAD_REQUIRED){
-                    Text("Банк заданий работает и без модели.",style=MaterialTheme.typography.bodySmall,color=colors.onSecondaryContainer)
+                    Text("Банк заданий работает и без модели.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     FilledTonalButton(onClick={controller.install(context)},enabled=!busy&&snapshot.loaded,modifier=Modifier.fillMaxWidth()){Text("Установить модель · 1,12 ГБ")}
                 }
             }
         }
 
-        FilledTonalButton(onClick={essayDialog=true},enabled=!busy&&snapshot.loaded,
-            modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp).heightIn(min=44.dp)){
-            Text("Сочинение №27 · образец / проверка")
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            AssistChip(onClick={essayDialog=true},enabled=!busy&&snapshot.loaded,label={Text("Сочинение №27")})
+            if(turns.isEmpty())AssistChip(onClick={draft="Составь 5 заданий по запятым с ключом ответов."},enabled=!busy,label={Text("Составить тест")})
         }
         }
         if (turns.isEmpty()) {
-            if (!keyboardVisible) FilledTonalButton(
-                onClick = { draft = "Составь 5 заданий по запятым с ключом ответов." },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp)
-            ) { Text("Составить тест", fontWeight = FontWeight.SemiBold) }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    Text("Чем помочь сегодня?", style = MaterialTheme.typography.headlineMedium)
-                    Text("Объясню правило, помогу решить задание или составить новый тест. История остаётся в этом приложении.",
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
+                    Text("Чем помочь сегодня?", style = MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+                    Text("Правила, решения и тесты. История остаётся на устройстве.",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
                 }
                 items(listOf(
                     "Решить задание" to "Помоги решить задание ЕГЭ по русскому языку: ",
@@ -183,8 +179,8 @@ fun AiChatScreen(onBack: () -> Unit) {
                     "Подготовиться к ОГЭ" to "Как подготовиться к ОГЭ по русскому языку? Составь короткий план."
                 )) { (label, query) ->
                     OutlinedCard(onClick = { draft = query }, modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp)) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        shape = RoundedCornerShape(12.dp)) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(label, fontWeight = FontWeight.SemiBold)
                             Text(query.trim(), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
@@ -198,7 +194,7 @@ fun AiChatScreen(onBack: () -> Unit) {
         } else {
             LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(turns, key = { it.id }) { turn ->
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -244,7 +240,7 @@ fun AiChatScreen(onBack: () -> Unit) {
                 TextButton(onClick = { stop() }) { Text("Стоп") }
             }
         }
-        Surface(color = colors.surface, tonalElevation = 2.dp, shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) {
+        Surface(color = colors.surface, tonalElevation = 2.dp, shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)) {
             Column(
                 (if (motion) Modifier.animateContentSize() else Modifier).fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)

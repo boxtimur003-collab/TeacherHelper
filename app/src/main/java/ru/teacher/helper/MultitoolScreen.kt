@@ -220,14 +220,8 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text("‹ Назад") }
-            Spacer(Modifier.weight(1f))
-            Text("Мультитул", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
+        Box(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=2.dp)) {
+            SectionHeader("Мультитул","Фото и текст",onBack)
         }
         FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -257,20 +251,18 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                 state = list,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(16.dp),
                         ) {
-                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Рабочий лист", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                                Text("Фото, текст и словарные правила. Работает на устройстве без ИИ.", style = MaterialTheme.typography.bodyMedium)
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { takePhoto() }, enabled = ready && !busy, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+                                    Button(onClick = { takePhoto() }, enabled = ready && !busy, modifier = Modifier.weight(1f).heightIn(min = 46.dp)) {
                                         Text("Снять фото")
                                     }
                                     FilledTonalButton(
@@ -278,10 +270,10 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                                             try { doc.launch(arrayOf("image/*", "text/plain", "application/pdf")) }
                                             catch (_: Exception) { notify = "Выбор файлов недоступен." }
                                         },
-                                        enabled = ready && !busy, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                                        enabled = ready && !busy, modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                                     ) { Text("Фото / PDF") }
                                 }
-                                Text("Фото и PDF распознаются локально (до 5 страниц PDF). Импорт добавляется в конец черновика.", style = MaterialTheme.typography.bodySmall)
+                                Text("Распознавание на устройстве · PDF до 5 страниц. Текст добавится в черновик.", style = MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         if (!ready) {
@@ -294,7 +286,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                                 }
                             }
                         }
-                        Text("1. Текст задания", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Текст задания", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                         OutlinedTextField(
                             value = field,
                             onValueChange = { next ->
@@ -305,8 +297,8 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                             },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
-                            minLines = 5, maxLines = 12,
-                            shape = RoundedCornerShape(20.dp),
+                            minLines = 4, maxLines = 12,
+                            shape = RoundedCornerShape(12.dp),
                             placeholder = { Text("Сфотографируйте, вставьте или напишите задание…\nНапример: пр..ехать, бе..шумный") },
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -328,7 +320,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                             }
                         }
                         if (notify.isNotEmpty()) Text(notify, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("2. Способ проверки", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Способ проверки", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MultiMode.entries.forEach { option ->
                                 FilterChip(selected = mode == option, enabled = !busy, onClick = { mode = option; report = null }, label = { Text(option.title) })
@@ -357,8 +349,8 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                         Button(
                             onClick = { runCheck() },
                             enabled = !busy && field.text.isNotBlank() && (ready || mode == MultiMode.COMMAS) && (mode != MultiMode.WORDS || spell || stress),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
                         ) { Text(mode.action, style = MaterialTheme.typography.titleMedium) }
                         if (busy) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())

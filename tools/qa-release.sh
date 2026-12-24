@@ -81,11 +81,12 @@ function screenshot() { adb exec-out screencap -p > "ui-smoke/$1.png"; }
 trap 'adb logcat -d -t 2000 > ui-smoke/logcat.txt || true' EXIT
 wait_text TeacherHelper
 screenshot home-dark
-tap_scrolling Настройки;wait_text 'Внешний вид'
+tap_scrolling Настройки;wait_text 'Войти через Google';screenshot account-guest
+wait_text 'Внешний вид'
 wait_text 'Готовые темы';screenshot live-theme-picker
-tap_scrolling 'Океан'
+tap_scrolling 'Зимний'
 sleep 1
-adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:ocean'
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:winter'
 # The entire labeled row is a switch so tapping text and thumb both work.
 tap_scrolling 'Живые градиенты'
 for attempt in $(seq 1 10); do
@@ -99,11 +100,16 @@ if ! adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion
   exit 1
 fi
 screenshot live-theme-static
-adb shell input keyevent 4;wait_text TeacherHelper;screenshot ocean-home
+adb shell input keyevent 4;wait_text TeacherHelper;screenshot winter-home
 adb shell am force-stop "$PKG";adb shell am start -n "$PKG/ru.teacher.helper.MainActivity"
 wait_text TeacherHelper
-adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:ocean'
-tap_scrolling Настройки;wait_text 'Готовые темы';tap_scrolling 'Свой стиль'
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:winter'
+tap_scrolling Настройки;wait_text 'Готовые темы'
+tap_scrolling 'Светлая';sleep 1
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q '>light<'
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:winter'
+screenshot winter-light
+tap_scrolling 'Свой стиль'
 sleep 1
 adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q '>plain<'
 tap_scrolling 'Размер шрифта';screenshot theme

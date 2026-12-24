@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+    function owner(d) { return verified() && d.teacherUid == request.auth.uid; }
+    function student(d) { return verified() && d.studentEmail == request.auth.token.email; }
+    function sameFields(d) {
+      return d.keys().hasOnly(['teacherUid','studentEmail','title','link','explain','status','report','feedback','createdAt','submittedAt','reviewedAt']) &&
+        d.keys().hasAll(['teacherUid','studentEmail','title','link','explain','status','report','feedback','createdAt','submittedAt','reviewedAt']);
+    }
+    match /teacherAssignments/{id} {
+      // The teacher's UID and recipient's verified Google email define ownership.
+      // No wildcard public reads; callers query only their exact UID or email.
+      allow read: if owner(resource.data) || student(resource.data);
+      allow create: if id.matches('[0-9a-f]{32}') && owner(request.resource.data) &&
+        sameFields(request.resource.data) &&
+        request.resource.data.studentEmail is string && request.resource.data.studentEmail.size() <= 221 &&
+        request.resource.data.studentEmail.matches('[^ @]+@[^ @]+') &&
+        request.resource.data.studentEmail != request.auth.token.email &&
+        request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 100 &&
+        request.resource.data.link is string && request.resource.data.link.size() <= 6000 &&
+        request.resource.data.link.matches('https://boxtimur003-collab.github.io/TeacherHelper/share/#v1/[A-Za-z0-9_-]+') &&
+        request.resource.data.explain is bool && request.resource.data.status == 'new' &&
+        request.resource.data.report == '' && request.resource.data.feedback == '' &&
+        request.resource.data.createdAt == request.time && request.resource.data.submittedAt == null && request.resource.data.reviewedAt == null;
+      allow update: if sameFields(request.resource.data) && (
+        (student(resource.data) && resource.data.status == 'new' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','report','submittedAt']) &&
+         request.resource.data.status == 'submitted' && request.resource.data.report is string &&
+         request.resource.data.report.size() > 0 && request.resource.data.report.size() <= 180000 &&
+         request.resource.data.submittedAt == request.time) ||
+        (owner(resource.data) && resource.data.status == 'submitted' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','feedback','reviewedAt']) &&
+         request.resource.data.status == 'reviewed' && request.resource.data.feedback is string &&
+         request.resource.data.feedback.size() > 0 && request.resource.data.feedback.size() <= 2000 &&
+         request.resource.data.reviewedAt == request.time)
+      );
+      // A teacher may cancel an as-yet unanswered assignment; no silent removal of a submitted report.
+      allow delete: if owner(resource.data) && resource.data.status == 'new';
+    }
+    match /{all=**} {allow read, write: if false;}
+  }
+}
