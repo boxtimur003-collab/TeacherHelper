@@ -2,7 +2,7 @@ name: Build TeacherHelper
 
 on:
   push:
-    branches: [main, teacher-background-updates-20261223]
+    branches: [main, teacher-polish-20261224]
   workflow_dispatch:
 
 permissions:
@@ -20,22 +20,23 @@ jobs:
     timeout-minutes: 50
     env:
       TEACHER_QA: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
+      TEACHER_EMBED_MODEL: '0'
     steps:
       - uses: actions/checkout@v4
-      - name: Materialize updater sources
-        if: github.ref == 'refs/heads/teacher-background-updates-20261223'
+      - name: Materialize reviewed sources
+        if: github.ref == 'refs/heads/teacher-polish-20261224'
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path, PurePosixPath
           import hashlib, zipfile, subprocess
-          p=Path('teacherhelper-background-updates.zip')
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=='641ab164158a474784323efd114be017e37f3dc8cda974d1a531bf62f1f69e1b'
+          p=Path('teacherhelper-polish-20261224.zip')
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='d5f143e06a04abf2c02362edc788451d47762d61e95ee3fea20d4750890ddd0f'
           with zipfile.ZipFile(p) as z:
               for name in z.namelist():
                   q=PurePosixPath(name)
-                  assert not q.is_absolute() and '..' not in q.parts and q.parts[0] in ('app','tests','tools','.gitignore','README.md')
-                  assert not name.endswith(('.p12','.apk','.gguf','.jar'))
+                  assert not q.is_absolute() and '..' not in q.parts and q.parts[0] in ('app','tests','tools','docs','.gitignore','README.md')
+                  assert not name.endswith(('.p12','.apk','.gguf','.jar','.jks','.keystore','.pem','.key'))
               z.extractall('.')
               subprocess.run(['git','add','--',*z.namelist()],check=True)
           PY
@@ -44,8 +45,8 @@ jobs:
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Materialize background updater [skip ci]"
-            git push origin HEAD:refs/heads/teacher-background-updates-20261223
+            git commit -m "Materialize verified TeacherHelper improvements [skip ci]"
+            git push origin HEAD:refs/heads/teacher-polish-20261224
           fi
       - uses: actions/setup-java@v4
         with:
@@ -61,7 +62,7 @@ jobs:
         run: sdkmanager "platforms;android-34" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Unpack dictionaries
         run: gunzip app/src/main/assets/words.txt.gz app/src/main/assets/stress.txt.gz app/src/main/assets/freq.txt.gz app/src/main/assets/morph.txt.gz
-      - name: Fetch and verify local model and engine
+      - name: Fetch pinned local engine and licenses (slim APK)
         run: bash tools/prepare-local-ai.sh
       - name: Build APK
         shell: bash
@@ -74,17 +75,16 @@ jobs:
             gradle --no-daemon assembleRelease
             cp app/build/outputs/apk/release/app-release-unsigned.apk TeacherHelper.apk
           fi
-      - name: Verify native libraries and model
+      - name: Verify native libraries and slim packaging
         run: |
           python3 - <<'PY'
           import zipfile,hashlib
           with zipfile.ZipFile('TeacherHelper.apk') as z:
               names=set(z.namelist())
-              path='assets/local-ai/qwen2.5-1.5b-instruct-q4_k_m.gguf'
-              assert z.getinfo(path).file_size==1117320736
-              assert z.getinfo(path).compress_type==zipfile.ZIP_STORED
-              with z.open(path) as f:
-                  assert hashlib.file_digest(f,'sha256').hexdigest()=='6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e'
+              assert not any(n.endswith('.gguf') for n in names), 'model must be optional'
+              assert 'assets/local-ai/qwen-LICENSE.txt' in names
+              snapshot='assets/exam-bank-v1.snapshot'
+              assert z.read(snapshot)==open('app/src/main/'+snapshot,'rb').read()
               for abi in ('arm64-v8a','x86_64'):
                   for lib in ('teacher_core','teacher_ai'):
                       assert f'lib/{abi}/lib{lib}.so' in names,(abi,lib)
@@ -108,9 +108,9 @@ jobs:
 
   ui-smoke:
     needs: build
-    if: github.ref == 'refs/heads/teacher-background-updates-20261223'
+    if: github.ref == 'refs/heads/teacher-polish-20261224'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: android-actions/setup-android@v4
@@ -125,8 +125,20 @@ jobs:
           echo no | avdmanager create avd --force -n teacherqa -k 'system-images;android-34;google_apis;x86_64'
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
           "$ANDROID_HOME/emulator/emulator" -avd teacherqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > emulator.log 2>&1 &
-          unzip -p teacherhelper-background-updates.zip tools/qa-update.sh > "$RUNNER_TEMP/qa-ui.sh"
-          timeout 900 bash "$RUNNER_TEMP/qa-ui.sh"
+          python3 - <<'PY'
+          import hashlib,zipfile
+          p='teacherhelper-polish-20261224.zip'
+          assert hashlib.sha256(open(p,'rb').read()).hexdigest()=='d5f143e06a04abf2c02362edc788451d47762d61e95ee3fea20d4750890ddd0f'
+          with zipfile.ZipFile(p) as z:
+              for n in ('tools/qa-release.sh','tools/qa-exam.sh','tools/qa-ai-background.sh'):
+                  if n in z.namelist(): z.extract(n,'.')
+          PY
+          timeout 1200 bash tools/qa-release.sh
+          if [ -e /dev/kvm ]; then
+            timeout 900 bash tools/qa-ai-background.sh
+          else
+            echo "::warning::Hardware-accelerated emulator unavailable; neural background test not reliable here."
+          fi
       - name: Save QA screenshots and log
         if: always()
         uses: actions/upload-artifact@v4
@@ -214,7 +226,7 @@ jobs:
           body: |
             sha: ${{ github.sha }}
             Android 9+ (API 28+) — rotated signing key with verified lineage.
-            Background downloads across rotations, finished-update notification and selective cleanup. Local Qwen 2.5 1.5B and partial updates preserved.
+            Expanded offline exam bank, timed practice, assignment links, themes, optional local Qwen 2.5 1.5B with essay coaching and background answer status. Verified differential updates preserved.
           files: release-files/*
           fail_on_unmatched_files: true
           make_latest: true
