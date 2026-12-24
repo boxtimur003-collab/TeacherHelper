@@ -31,7 +31,7 @@ jobs:
           from pathlib import Path, PurePosixPath
           import hashlib, zipfile, subprocess
           p=Path('teacherhelper-polish-20261224.zip')
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=='5b934cc0b075103e8d6ea323f27cbc1923408010ac05e29f49c1e870a34013a1'
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=='4f3572e0977b0e09fd71469c49b3df7b92f8b9f6f9378b7bf3a449ee52c22315'
           with zipfile.ZipFile(p) as z:
               for name in z.namelist():
                   q=PurePosixPath(name)
@@ -128,7 +128,7 @@ jobs:
           python3 - <<'PY'
           import hashlib,zipfile
           p='teacherhelper-polish-20261224.zip'
-          assert hashlib.sha256(open(p,'rb').read()).hexdigest()=='5b934cc0b075103e8d6ea323f27cbc1923408010ac05e29f49c1e870a34013a1'
+          assert hashlib.sha256(open(p,'rb').read()).hexdigest()=='4f3572e0977b0e09fd71469c49b3df7b92f8b9f6f9378b7bf3a449ee52c22315'
           with zipfile.ZipFile(p) as z:
               for n in ('tools/qa-release.sh','tools/qa-exam.sh','tools/qa-ai-background.sh'):
                   if n in z.namelist(): z.extract(n,'.')
