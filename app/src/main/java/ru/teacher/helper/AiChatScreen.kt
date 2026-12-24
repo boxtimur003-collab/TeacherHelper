@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +48,8 @@ fun AiChatScreen(onBack: () -> Unit) {
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
+    // Keep the composer available above the IME, including short/landscape windows.
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val motion = remember { Prefs(context).motion }
     val chats=snapshot.chats
     var chatId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -136,6 +139,7 @@ fun AiChatScreen(onBack: () -> Unit) {
                 Text("+", style = MaterialTheme.typography.titleLarge)
             }
         }
+        if (!keyboardVisible) {
         Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -159,8 +163,9 @@ fun AiChatScreen(onBack: () -> Unit) {
             modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp).heightIn(min=44.dp)){
             Text("Сочинение №27 · образец / проверка")
         }
+        }
         if (turns.isEmpty()) {
-            FilledTonalButton(
+            if (!keyboardVisible) FilledTonalButton(
                 onClick = { draft = "Составь 5 заданий по запятым с ключом ответов." },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp)
             ) { Text("Составить тест", fontWeight = FontWeight.SemiBold) }

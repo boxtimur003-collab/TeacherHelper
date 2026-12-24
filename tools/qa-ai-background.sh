@@ -46,20 +46,21 @@ ns=[n for n in r.iter('node') if q in (n.get('text',''),n.get('content-desc','')
 if not ns:ns=[n for n in r.iter('node') if q in n.get('text','')+' '+n.get('content-desc','')]
 for n in reversed(ns):
     b=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
-    if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
+    if n.get('enabled')!='false' and len(b)==4 and b[2]>b[0] and b[3]>b[1]:
         print((b[0]+b[2])//2,(b[1]+b[3])//2);break
 else:sys.exit(1)
 PY
       );then adb shell input tap "$x" "$y";return 0;fi
       sleep 1
     done
-    echo "Missing AI control: $query" >&2; return 1
+    echo "Missing AI control: $query" >&2; adb exec-out screencap -p > ui-smoke/ai-background-failed.png || true; adb logcat -d -t 2000 > ui-smoke/ai-logcat.txt || true; return 1
 }
 tap_label '+'
 tap_label 'Напишите вопрос'
 QUESTION=Hi
 adb shell input text "$QUESTION"
 sleep 2
+adb exec-out screencap -p > ui-smoke/ai-composer-keyboard.png
 tap_label 'Отправить'
 adb shell input keyevent 3
 working=0;tokens=0;ready=0
