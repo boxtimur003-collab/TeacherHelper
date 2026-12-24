@@ -65,14 +65,14 @@ internal val wallpapers=listOf(
 )
 
 @Composable
-fun TeacherTheme(dark: Boolean, accent: String, wallpaper: String = "plain", fontScale:Float=1f, content: @Composable () -> Unit) {
+fun TeacherTheme(dark: Boolean, accent: String, wallpaper: String = "plain", fontScale:Float=1f, liveMotion:Boolean=false, content: @Composable () -> Unit) {
     val chosen = accents.firstOrNull { it.first == accent }?.second ?: Lavender
     val darkPrimary = lerp(chosen,Color.White,.57f)
     val primaryContainer=lerp(chosen,Color.White,.84f)
     val bg=wallpapers.firstOrNull{it.id==wallpaper}?.let{ if(dark)it.dark else it.light } ?: if(dark)Color(0xFF10121B) else Color(0xFFF7F7FC)
     val surface=if(dark)lerp(bg,Color.White,.055f) else lerp(bg,Color.White,.82f)
     val surfaceVariant=if(dark)lerp(bg,Color.White,.115f) else lerp(bg,Color(0xFFB5B5C4),.15f)
-    val colors = if (dark) darkColorScheme(
+    val colors = liveTheme(wallpaper)?.scheme() ?: if (dark) darkColorScheme(
         primary=darkPrimary, onPrimary=Color(0xFF14161B), primaryContainer=lerp(bg,darkPrimary,.23f),
         onPrimaryContainer=darkPrimary, secondary=Color(0xFFA7DAD1), secondaryContainer=lerp(bg,Color(0xFFA7DAD1),.18f),
         background=bg, onBackground=Color(0xFFF0EFF8), surface=surface, onSurface=Color(0xFFF0EFF8),
@@ -90,13 +90,13 @@ fun TeacherTheme(dark: Boolean, accent: String, wallpaper: String = "plain", fon
         MaterialTheme(colorScheme=colors, shapes=Shapes(
             small=RoundedCornerShape(12.dp), medium=RoundedCornerShape(16.dp), large=RoundedCornerShape(20.dp), extraLarge=RoundedCornerShape(24.dp)
         )) {
-            Wallpaper(wallpaper,dark,content)
+            Wallpaper(wallpaper,dark,liveMotion,content)
         }
     }
 }
 
 @Composable
-private fun Wallpaper(id:String,dark:Boolean,content:@Composable ()->Unit){
+private fun Wallpaper(id:String,dark:Boolean,liveMotion:Boolean,content:@Composable ()->Unit){
     val ctx=LocalContext.current
     val bg=MaterialTheme.colorScheme.background
     val bitmap by produceState<ImageBitmap?>(null,id){
@@ -106,8 +106,11 @@ private fun Wallpaper(id:String,dark:Boolean,content:@Composable ()->Unit){
         }
     }
     Box(Modifier.fillMaxSize().background(bg)){
+        val preset=liveTheme(id)
         val img=bitmap
-        if(img!=null){
+        if(preset!=null){
+            LivingBackdrop(preset,liveMotion,Modifier.matchParentSize())
+        } else if(img!=null){
             Image(img,contentDescription=null,modifier=Modifier.matchParentSize(),contentScale=ContentScale.Crop)
             Box(Modifier.matchParentSize().background(bg.copy(alpha=if(dark).78f else .88f)))
         } else if(id!="plain"){

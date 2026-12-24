@@ -70,7 +70,7 @@ PY
   adb shell input tap "$x" "$y"
 }
 function tap_scrolling() {
-  for n in 1 2 3 4; do
+  for n in $(seq 1 8); do
     if tap_label "$1"; then return 0; fi
     adb shell input swipe 500 1200 500 600 350
   done
@@ -81,7 +81,32 @@ function screenshot() { adb exec-out screencap -p > "ui-smoke/$1.png"; }
 trap 'adb logcat -d -t 2000 > ui-smoke/logcat.txt || true' EXIT
 wait_text TeacherHelper
 screenshot home-dark
-tap_scrolling Настройки;wait_text 'Внешний вид';tap_scrolling 'Размер шрифта';screenshot theme
+tap_scrolling Настройки;wait_text 'Внешний вид'
+wait_text 'Готовые темы';screenshot live-theme-picker
+tap_scrolling 'Океан'
+sleep 1
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:ocean'
+# The entire labeled row is a switch so tapping text and thumb both work.
+tap_scrolling 'Живые градиенты'
+for attempt in $(seq 1 10); do
+  if adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion" value="false"'; then break; fi
+  sleep 1
+done
+if ! adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion" value="false"'; then
+  dump_ui
+  cat ui-smoke/current.xml
+  echo 'Live gradient preference did not turn off' >&2
+  exit 1
+fi
+screenshot live-theme-static
+adb shell input keyevent 4;wait_text TeacherHelper;screenshot ocean-home
+adb shell am force-stop "$PKG";adb shell am start -n "$PKG/ru.teacher.helper.MainActivity"
+wait_text TeacherHelper
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:ocean'
+tap_scrolling Настройки;wait_text 'Готовые темы';tap_scrolling 'Свой стиль'
+sleep 1
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q '>plain<'
+tap_scrolling 'Размер шрифта';screenshot theme
 adb shell input keyevent 4;wait_text TeacherHelper
 tap_label Тесты;wait_text 'Поиск по всем темам';screenshot exam-catalog
 # The separate exam smoke uses the same helpers and the current catalog.

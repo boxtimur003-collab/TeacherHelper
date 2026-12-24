@@ -9,6 +9,8 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,7 +39,7 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                       onTheme: (String)->Unit, onAccent: (String)->Unit, onMotion: (Boolean)->Unit, onBack: ()->Unit,
                       wallpaper: String = "plain", fontScale:Float=1f,
                       onWallpaper:(String)->Unit={}, onFontScale:(Float)->Unit={},
-                      aiBackground:Boolean=true,onAiBackground:(Boolean)->Unit={}) {
+                      aiBackground:Boolean=true,onAiBackground:(Boolean)->Unit={}, liveMotion:Boolean=true,onLiveMotion:(Boolean)->Unit={}) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var repo by remember { mutableStateOf(prefs.repo) }
@@ -123,6 +125,10 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
         Text("Внешний вид",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
         Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.surface)) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                LiveThemePicker(wallpaper,onWallpaper)
+                SettingSwitch("Живые градиенты","Мягкое движение; отключается в энергосбережении и при выключенных переходах",liveMotion,onLiveMotion)
+                HorizontalDivider(color=colors.outlineVariant)
+                if(liveTheme(wallpaper)==null){
                 Text("Тема",fontWeight=FontWeight.SemiBold)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf("system" to "Системная","light" to "Светлая","dark" to "Тёмная").forEach {(value,name)->
@@ -144,6 +150,7 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                                 .border(1.dp,colors.outline,CircleShape))},
                             label={Text(palette.name)})
                     }
+                }
                 }
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     if(hasCustom) FilterChip(selected=wallpaper.startsWith("photo:"),enabled=!wallpaperBusy,onClick={onWallpaper(PersonalWallpaper.key(ctx))},label={Text("Моё фото")})
@@ -223,8 +230,8 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
 
 @Composable
 private fun SettingSwitch(title:String,subtitle:String,checked:Boolean,set:(Boolean)->Unit){
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+    Row(Modifier.fillMaxWidth().toggleable(value=checked,role=Role.Switch,onValueChange=set),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
         Column(Modifier.weight(1f)){Text(title,fontWeight=FontWeight.Medium);Text(subtitle,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-        Switch(checked=checked,onCheckedChange=set)
+        Switch(checked=checked,onCheckedChange=null)
     }
 }

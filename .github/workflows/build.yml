@@ -2,7 +2,7 @@ name: Build TeacherHelper
 
 on:
   push:
-    branches: [main, teacher-polish-20261224]
+    branches: [main, teacher-live-themes]
   workflow_dispatch:
 
 permissions:
@@ -23,31 +23,8 @@ jobs:
       TEACHER_EMBED_MODEL: '0'
     steps:
       - uses: actions/checkout@v4
-      - name: Materialize reviewed sources
-        if: github.ref == 'refs/heads/teacher-polish-20261224'
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path, PurePosixPath
-          import hashlib, zipfile, subprocess
-          p=Path('teacherhelper-polish-20261224.zip')
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=='4e9c96a831689589e0dd7dd23adb752a608cdbe6baecf8a2195f6fce7cbcd40f'
-          with zipfile.ZipFile(p) as z:
-              for name in z.namelist():
-                  q=PurePosixPath(name)
-                  assert not q.is_absolute() and '..' not in q.parts and q.parts[0] in ('app','tests','tools','docs','.gitignore','README.md')
-                  assert not name.endswith(('.p12','.apk','.gguf','.jar','.jks','.keystore','.pem','.key'))
-              z.extractall('.')
-              subprocess.run(['git','add','--',*z.namelist()],check=True)
-          PY
-          # Never use the old publicly exposed private signing key in a new build.
-          git rm --ignore-unmatch release.p12
-          if ! git diff --cached --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Materialize verified TeacherHelper improvements [skip ci]"
-            git push origin HEAD:refs/heads/teacher-polish-20261224
-          fi
+      - name: Verify live theme contrast
+        run: python3 tools/test-live-themes.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -108,7 +85,7 @@ jobs:
 
   ui-smoke:
     needs: build
-    if: github.ref == 'refs/heads/teacher-polish-20261224'
+    if: github.ref == 'refs/heads/teacher-live-themes'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -125,20 +102,7 @@ jobs:
           echo no | avdmanager create avd --force -n teacherqa -k 'system-images;android-34;google_apis;x86_64'
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
           "$ANDROID_HOME/emulator/emulator" -avd teacherqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > emulator.log 2>&1 &
-          python3 - <<'PY'
-          import hashlib,zipfile
-          p='teacherhelper-polish-20261224.zip'
-          assert hashlib.sha256(open(p,'rb').read()).hexdigest()=='4e9c96a831689589e0dd7dd23adb752a608cdbe6baecf8a2195f6fce7cbcd40f'
-          with zipfile.ZipFile(p) as z:
-              for n in ('tools/qa-release.sh','tools/qa-exam.sh','tools/qa-ai-background.sh'):
-                  if n in z.namelist(): z.extract(n,'.')
-          PY
           timeout 1200 bash tools/qa-release.sh
-          if [ -e /dev/kvm ]; then
-            timeout 900 bash tools/qa-ai-background.sh
-          else
-            echo "::warning::Hardware-accelerated emulator unavailable; neural background test not reliable here."
-          fi
       - name: Save QA screenshots and log
         if: always()
         uses: actions/upload-artifact@v4
@@ -226,7 +190,7 @@ jobs:
           body: |
             sha: ${{ github.sha }}
             Android 9+ (API 28+) — rotated signing key with verified lineage.
-            Expanded offline exam bank, timed practice, assignment links, themes, optional local Qwen 2.5 1.5B with essay coaching and background answer status. Verified differential updates preserved.
+            Nine live themes with animated gradients, accessible palette previews and a battery-saving static mode. Exam bank, assignment links, optional local Qwen and differential updates preserved.
           files: release-files/*
           fail_on_unmatched_files: true
           make_latest: true
