@@ -94,7 +94,10 @@ find_scroll 'Ваш письменный ответ'
 find_scroll 'Помощь ИИ доступна после окончания экзамена'
 adb exec-out screencap -p > ui-smoke/exam-writing-timed.png
 tap 'Закрыть'
-adb shell input keyevent 4
+wait_text 'ЕГЭ · Экзамен'
+# Use the actual top Back button once the modal is gone, rather than a key
+# event that can be consumed by the outgoing writing dialog.
+tap 'Назад'
 wait_text 'Прервать экзамен?'
 tap 'Выйти'
 wait_text 'Вариант целиком'
