@@ -205,7 +205,7 @@ jobs:
           body: |
             sha: ${{ github.sha }}
             Android 9+ (API 28+) — rotated signing key with verified lineage.
-            Nine live themes with animated gradients, accessible palette previews and a battery-saving static mode. Exam bank, assignment links, optional local Qwen and differential updates preserved.
+            Ten Timor Launcher themes in light and dark modes; compact interface, optional Google account, private teacher/student assignments, explanations, teacher feedback, PDF printing, searchable theory and preserved offline functions.
           files: release-files/*
           fail_on_unmatched_files: true
           make_latest: true
