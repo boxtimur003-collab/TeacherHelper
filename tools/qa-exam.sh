@@ -41,20 +41,42 @@ tap(){
  read -r x y < <(coords "$1")
  adb shell input tap "$x" "$y"
 }
+# Use the actual UIAutomator scrollable rectangle (the essay dialog is shorter
+# than the surrounding screen on some emulator densities). Never swipe outside it.
+scroll_once(){
+ local x y1 y2
+ if read -r x y1 y2 < <(python3 - <<'PYSCROLL'
+import re,xml.etree.ElementTree as ET
+root=ET.parse('ui-smoke/exam-flow.xml').getroot()
+boxes=[]
+for n in root.iter('node'):
+ if n.get('scrollable')!='true':continue
+ b=list(map(int,re.findall(r'\d+',n.get('bounds',''))))
+ if len(b)==4 and b[3]-b[1]>200 and b[2]-b[0]>100:boxes.append(b)
+if not boxes:raise SystemExit(1)
+a,b,c,d=max(boxes,key=lambda box:(box[2]-box[0])*(box[3]-box[1]))
+h=d-b
+print((a+c)//2,b+int(.82*h),b+int(.20*h))
+PYSCROLL
+ ); then adb shell input swipe "$x" "$y1" "$x" "$y2" 450
+ else adb shell input swipe 500 1400 500 650 450
+ fi
+}
 tap_scroll(){
- for i in $(seq 1 5);do
+ for i in $(seq 1 7);do
   if dump_ui && coords "$1" >/dev/null;then tap "$1";return 0;fi
-  adb shell input swipe 500 1700 500 700 350
+  scroll_once;sleep 1
  done
- return 1
+ echo "Missing scrollable control: $1" >&2;return 1
 }
 find_scroll(){
- for i in $(seq 1 7);do
+ for i in $(seq 1 10);do
   if dump_ui && coords "$1" >/dev/null;then return 0;fi
-  adb shell input swipe 500 1650 500 700 350
-  sleep 1
+  scroll_once;sleep 1
  done
- echo "Missing scrolled exam label: $1" >&2;return 1
+ echo "Missing scrolled exam label: $1" >&2
+ adb exec-out screencap -p > ui-smoke/exam-failed.png || true
+ return 1
 }
 tap 'Тесты'
 wait_text 'Поиск по всем темам'
