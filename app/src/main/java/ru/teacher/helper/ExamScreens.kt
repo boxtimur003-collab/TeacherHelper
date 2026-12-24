@@ -26,6 +26,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.delay
+import android.speech.tts.TextToSpeech
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,18 +49,16 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private val SheetShape = RoundedCornerShape(24.dp)
+private val SheetShape = RoundedCornerShape(14.dp)
 
 @Composable
 private fun ExamTop(title: String, subtitle: String, onBack: () -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("‹  Назад") }
-            Spacer(Modifier.weight(1f))
-            Text("РУССКИЙ ЯЗЫК", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        FilledTonalIconButton(onClick=onBack, modifier=Modifier.size(44.dp).semantics{contentDescription="Назад"}) {Text("‹",style=MaterialTheme.typography.headlineSmall)}
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+            Text(title,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.onBackground)
+            if(subtitle.isNotBlank())Text(subtitle,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -116,299 +125,595 @@ private fun writeSeen(context: Context, exam: ExamKind, questions: List<ExamQues
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ExamPracticeScreen(onBack: () -> Unit, onLegacy: () -> Unit = {}) {
+fun ExamPracticeScreen(
+    onBack: () -> Unit, onLegacy: () -> Unit = {},
+    incomingAssignment: String? = null, onAssignmentConsumed: () -> Unit = {},
+    onSession: (Boolean) -> Unit = {}, onOpenAi: () -> Unit = {}
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var examName by rememberSaveable { mutableStateOf(ExamKind.EGE.name) }
     val exam = ExamKind.valueOf(examName)
-    var selected by rememberSaveable { mutableStateOf(-1) }
+    var catalog by rememberSaveable { mutableStateOf("EGE") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var selected by rememberSaveable { mutableStateOf("") }
     var questionIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var studyId by rememberSaveable { mutableStateOf("") }
+    var studyTitle by rememberSaveable { mutableStateOf("") }
     var isVariant by rememberSaveable { mutableStateOf(false) }
+    var timed by rememberSaveable { mutableStateOf(false) }
+    var sessionId by rememberSaveable { mutableIntStateOf(0) }
+    var endElapsed by rememberSaveable { mutableStateOf(0L) }
+    var endWall by rememberSaveable { mutableStateOf(0L) }
     var revision by rememberSaveable { mutableIntStateOf(0) }
     var leave by remember { mutableStateOf(false) }
     var complete by rememberSaveable { mutableStateOf(false) }
     var reviewing by rememberSaveable { mutableStateOf(false) }
-    val seen = remember(exam, revision) { readSeen(context, exam) }
-    val questions = remember(questionIds) { questionIds.mapNotNull(ExamBank::find) }
-    val topics = ExamBank.topics(exam)
+    var bankReady by remember { mutableStateOf(false) }
+    var loadingSession by remember { mutableStateOf(false) }
+    var prepError by remember { mutableStateOf("") }
+    var importOpen by rememberSaveable { mutableStateOf(false) }
+    var link by rememberSaveable { mutableStateOf("") }
+    var pending by remember { mutableStateOf<Pair<ExamKind,List<ExamQuestion>>?>(null) }
+    var imported by rememberSaveable { mutableStateOf(false) }
+    var selectedQuestions by remember { mutableStateOf<List<ExamQuestion>>(emptyList()) }
+    var studyList by remember { mutableStateOf<List<StudyTopic>>(emptyList()) }
+    var studyLoading by remember { mutableStateOf(false) }
+    val seenOge = remember(revision) { readSeen(context, ExamKind.OGE) }
+    val seenEge = remember(revision) { readSeen(context, ExamKind.EGE) }
+    val seenStudy = remember(revision) { context.getSharedPreferences("exam_progress_v1",Context.MODE_PRIVATE).getStringSet("study", emptySet()).orEmpty().toSet() }
 
-    fun begin(number: Int?, size: Int) {
-        questionIds = ArrayList(ExamBank.practice(exam, number, size, seen).map { it.id })
-        isVariant = number == null
-        reviewing = false
-        complete = false
-        selected = -1
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            ExamAssets.prepare(context.applicationContext)
+            ExamBank.questions.size
+            ExamBank.pool(ExamKind.EGE, 4)
+            ExamBank.questions.firstOrNull()?.let { ExamBank.find(it.id) }
+        }
+        bankReady = true
     }
+    LaunchedEffect(bankReady, questionIds) {
+        if (!bankReady) return@LaunchedEffect
+        if(questionIds.isEmpty()) { selectedQuestions=emptyList(); return@LaunchedEffect }
+        if(selectedQuestions.map { it.id } == questionIds) return@LaunchedEffect
+        val restored=withContext(Dispatchers.Default) { questionIds.mapNotNull(ExamBank::find) }
+        if(restored.size != questionIds.size) {
+            questionIds=arrayListOf();selectedQuestions=emptyList()
+            prepError="Не удалось восстановить задания. Откройте новую тренировку."
+        }else selectedQuestions=restored
+    }
+    LaunchedEffect(bankReady, query, catalog) {
+        if(!bankReady) return@LaunchedEffect
+        if(query.isNotBlank() || catalog=="STUDY") {
+            studyLoading=true;studyList=emptyList()
+            studyList=withContext(Dispatchers.Default){ ExamBank.studyTopics(query) }
+            studyLoading=false
+        }else{studyList=emptyList();studyLoading=false}
+    }
+    LaunchedEffect(incomingAssignment) {
+        if(incomingAssignment!=null) {
+            link=incomingAssignment.take(6000); importOpen=true;onAssignmentConsumed()
+        }
+    }
+
+    fun beginResolved(kind:ExamKind, questions:List<ExamQuestion>, variant:Boolean, clock:Boolean, shared:Boolean=false, topicId:String="", topicTitle:String="") {
+        if(questions.isEmpty()) { prepError="В этой теме пока нет заданий.";return }
+        examName=kind.name;studyId=topicId;studyTitle=topicTitle
+        selectedQuestions=questions;questionIds=ArrayList(questions.map{it.id})
+        isVariant=variant;timed=clock;imported=shared
+        val duration=ExamClock.durationMillis(kind)
+        endElapsed=if(clock) android.os.SystemClock.elapsedRealtime()+duration else 0L
+        endWall=if(clock) System.currentTimeMillis()+duration else 0L
+        reviewing=false;complete=false;selected="";sessionId++
+        leave=false;prepError=""
+    }
+    fun begin(kind:ExamKind, number:Int?, size:Int, clock:Boolean=false) {
+        if(loadingSession)return
+        prepError="";loadingSession=true
+        scope.launch {
+            val result=withContext(Dispatchers.Default){ runCatching {
+                val questions=ExamBank.practice(kind,number,size,if(kind==ExamKind.OGE)seenOge else seenEge)
+                if(number==null)ExamBank.writingTasks(kind,questions)
+                questions
+            } }
+            result.onSuccess{ beginResolved(kind,it,number==null,clock) }
+                .onFailure{prepError="Не удалось открыть задания. Попробуйте ещё раз."}
+            loadingSession=false
+        }
+    }
+    fun beginStudy(id:String,title:String,size:Int) {
+        if(loadingSession)return
+        prepError="";loadingSession=true
+        scope.launch {
+            val result=withContext(Dispatchers.Default){ runCatching { ExamBank.studyPractice(id,size,seenStudy) } }
+            result.onSuccess{beginResolved(ExamKind.EGE,it,false,false,topicId=id,topicTitle=title)}
+                .onFailure{prepError="Не удалось открыть тему. Попробуйте ещё раз."}
+            loadingSession=false
+        }
+    }
+    fun parseLink() {
+        if(loadingSession || link.isBlank()) return
+        loadingSession=true;prepError=""
+        scope.launch {
+            val result=withContext(Dispatchers.Default){runCatching{AssignmentLink.decode(link.trim(),ExamBank::find)}}
+            result.onSuccess{pending=it;importOpen=false}
+                .onFailure{prepError=it.localizedMessage?.takeIf{msg->msg.contains("ссылк",true)||msg.contains("задани",true)} ?: "Не удалось открыть ссылку TeacherHelper. Проверьте её целиком."}
+            loadingSession=false
+        }
+    }
+    fun openExternal(url:String){runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))}}
     fun returnToChoose() {
-        questionIds = arrayListOf()
-        selected = -1
-        complete = false
-        leave = false
-        revision++
+        questionIds=arrayListOf();selectedQuestions=emptyList();selected="";complete=false;leave=false
+        studyId="";studyTitle="";imported=false;timed=false;revision++
+    }
+    LaunchedEffect(questionIds.isNotEmpty()) {onSession(questionIds.isNotEmpty())}
+    DisposableEffect(Unit){onDispose{onSession(false)}}
+    BackHandler(enabled=questionIds.isNotEmpty()||selected.isNotBlank()) {
+        if(questionIds.isNotEmpty()&&!complete)leave=true else returnToChoose()
     }
 
-    BackHandler(enabled = questions.isNotEmpty() || selected != -1) {
-        if (questions.isNotEmpty() && !complete) leave = true else returnToChoose()
+    if(importOpen) AlertDialog(
+        onDismissRequest={if(!loadingSession){importOpen=false;prepError=""}},
+        title={Text("Открыть работу по ссылке")},
+        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Вставьте ссылку, присланную учителем. Нужна актуальная версия приложения; проверка и решение работают без интернета.")
+            OutlinedTextField(link,{link=it.take(6000);prepError=""},modifier=Modifier.fillMaxWidth(),label={Text("Ссылка TeacherHelper")}, minLines=2,maxLines=4,
+                enabled=!loadingSession)
+            if(prepError.isNotBlank())Text(prepError,color=MaterialTheme.colorScheme.error)
+            if(loadingSession)LinearProgressIndicator(Modifier.fillMaxWidth())
+        }},
+        confirmButton={TextButton(onClick=::parseLink,enabled=link.isNotBlank()&&!loadingSession&&bankReady){Text("Проверить ссылку")}},
+        dismissButton={TextButton(onClick={importOpen=false;prepError=""},enabled=!loadingSession){Text("Отмена")}}
+    )
+    pending?.let{ (kind,questions)->
+        AlertDialog(onDismissRequest={pending=null},title={Text("Работа учителя")},
+            text={Text(kind.label+" · "+questions.size+" заданий. Ответы проверяются после завершения. "+
+                if(questionIds.isNotEmpty()&&!complete)"Текущая попытка будет закрыта." else "Открыть полученную работу?")},
+            confirmButton={TextButton(onClick={pending=null;link="";beginResolved(kind,questions,true,false,true)}){Text("Начать")}},
+            dismissButton={TextButton(onClick={pending=null}){Text("Отмена")}})
     }
+    if(leave)AlertDialog(onDismissRequest={leave=false},title={Text(if(timed)"Прервать экзамен?" else "Выйти из тренировки?")},
+        text={Text("Текущие ответы не будут сохранены.")},
+        confirmButton={TextButton(onClick=::returnToChoose){Text("Выйти")}},
+        dismissButton={TextButton(onClick={leave=false}){Text("Продолжить")}})
 
-    if (leave) {
-        AlertDialog(onDismissRequest = { leave = false }, title = { Text("Выйти из тренировки?") },
-            text = { Text("Текущий результат не будет сохранён.") },
-            confirmButton = { TextButton(onClick = { returnToChoose() }) { Text("Выйти") } },
-            dismissButton = { TextButton(onClick = { leave = false }) { Text("Продолжить") } })
-    }
-
-    if (questions.isNotEmpty()) {
-        key(questions.joinToString(":") { it.id }) {
-            PracticeSession(questions, isVariant,
-                onBack = { if (complete) returnToChoose() else leave = true },
-                onFinish = { answered -> if (!complete) { if (!reviewing) writeSeen(context, exam, answered); complete = true; revision++ } },
-                onRetry = { retry ->
-                    complete = false
-                    reviewing = true
-                    isVariant = false
-                    questionIds = ArrayList(retry.map { it.id })
-                    revision++
-                },
-            )
+    if(!bankReady || questionIds.isNotEmpty()&&selectedQuestions.map{it.id}!=questionIds){
+        Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            ExamTop("Подготовка","Загружаем задания",onBack)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { ExamTop("Подготовка", "Выберите экзамен и решайте задания в удобном темпе.", onBack) }
-        item { ExamSwitcher(exam) { examName = it.name; selected = -1 } }
-        item {
-            Card(onClick = { begin(null, 1) }, shape = SheetShape, modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Вариант целиком", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("${topics.size} заданий • все тестовые темы ${exam.label}", style = MaterialTheme.typography.bodyLarge)
-                    Text("Ответы и разбор после завершения", style = MaterialTheme.typography.bodySmall)
-                    Text("Начать  →", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
+    if(selectedQuestions.isNotEmpty()){
+        key(sessionId){
+            PracticeSession(selectedQuestions,isVariant,timed,endElapsed,endWall,studyTitle,imported,
+                onBack={if(complete)returnToChoose()else leave=true},
+                onFinish={answered->if(!complete){
+                    val finishedExam=exam
+                    val finishedStudy=studyId
+                    if(!reviewing)scope.launch {
+                        withContext(Dispatchers.IO) {
+                            if(finishedStudy.isBlank())writeSeen(context,finishedExam,answered)
+                            else {
+                                val prefs=context.getSharedPreferences("exam_progress_v1",Context.MODE_PRIVATE)
+                                val old=prefs.getStringSet("study",emptySet()).orEmpty().toSet()
+                                val pool=ExamBank.studyPool(finishedStudy).map{it.id}.toSet()
+                                prefs.edit().putStringSet("study",(if(pool.all{it in old})old-pool else old)+answered.map{it.id}).apply()
+                            }
+                        }
+                        revision++
+                    }
+                    complete=true;leave=false
+                }},
+                onRetry={retry->reviewing=true;complete=false;timed=false;isVariant=false;imported=false;selectedQuestions=retry
+                    questionIds=ArrayList(retry.map{it.id});sessionId++;revision++},onOpenAi=onOpenAi)
+        }
+        return
+    }
+
+    val colors=MaterialTheme.colorScheme
+    val searching=query.isNotBlank()
+    val exams=remember(query,catalog){
+        val q=query.trim().lowercase().replace('ё','е').replace("№","").trim()
+        val kinds=if(searching)ExamKind.entries.toList() else ExamKind.entries.filter{it.name==catalog}
+        kinds.flatMap{kind->ExamBank.topics(kind).filter{topic->
+            q.isBlank()||listOf(kind.label,topic.number.toString(),topic.title,topic.section).joinToString(" ").lowercase().replace('ё','е').contains(q)
+        }.map{kind to it}}
+    }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+        item{ ExamTop("Подготовка","Русский язык · задания и варианты",onBack) }
+        if(loadingSession)item{Text("Подбираем задания…",style=MaterialTheme.typography.bodySmall);LinearProgressIndicator(Modifier.fillMaxWidth())}
+        if(prepError.isNotBlank()&&!importOpen)item{Text(prepError,color=colors.error)}
+        item{
+            OutlinedTextField(query,{query=it;selected=""},modifier=Modifier.fillMaxWidth(),singleLine=true,
+                label={Text("Поиск по всем темам")},placeholder={Text("Ударения, Н/НН, № 5")},
+                trailingIcon=if(query.isNotBlank()){{TextButton(onClick={query="";selected=""}){Text("×")}}}else null)
+        }
+        item{
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                listOf("OGE" to "ОГЭ","EGE" to "ЕГЭ","STUDY" to "Темы").forEach{(id,title)->
+                    FilterChip(selected=!searching&&catalog==id,onClick={catalog=id;query="";selected="";if(id!="STUDY")examName=id},
+                        label={Text(title,maxLines=1)},modifier=Modifier.weight(1f))
                 }
             }
         }
-        item {
-            Text("Это авторский тренировочный вариант, не официальный КИМ. Сочинение${if (exam == ExamKind.OGE) " и изложение" else ""} не оцениваются.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        item {
-            val total = ExamBank.questions.count { it.exam == exam }
-            val shown = seen.count { ExamBank.find(it)?.exam == exam }
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Пройдено в текущем круге: $shown из $total", style = MaterialTheme.typography.labelLarge)
-                LinearProgressIndicator(progress = { shown.toFloat() / total.coerceAtLeast(1) },
-                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(8.dp)))
+        item{ OutlinedButton(onClick={link="";prepError="";importOpen=true},modifier=Modifier.fillMaxWidth(),enabled=!loadingSession){Text("Открыть работу по ссылке")} }
+        if(!searching&&catalog!="STUDY"){
+            val kind=ExamKind.valueOf(catalog)
+            val count=ExamBank.topics(kind).size
+            item{
+                OutlinedCard(modifier=Modifier.fillMaxWidth(),shape=SheetShape,colors=CardDefaults.outlinedCardColors(containerColor=colors.primaryContainer)){
+                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Text("Вариант целиком",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,color=colors.onPrimaryContainer)
+                        Text(kind.label+" · $count заданий тестовой части",style=MaterialTheme.typography.bodyMedium,color=colors.onPrimaryContainer)
+                        Button(onClick={begin(kind,null,1)}, modifier=Modifier.fillMaxWidth(),enabled=!loadingSession){Text("Тренировка без таймера")}
+                        FilledTonalButton(onClick={begin(kind,null,1,true)},modifier=Modifier.fillMaxWidth(),enabled=!loadingSession){
+                            Text("Экзамен · "+(ExamClock.durationMillis(kind)/60_000)+" мин")
+                        }
+                        Text("Таймер, бланк ответов, отметки для возврата. Ответы открываются после завершения.",style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("Авторские задания по структуре экзамена. Письменная часть проверяется отдельно.",
+                    modifier=Modifier.padding(top=6.dp),style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+            }
+            item{
+                val seen=if(kind==ExamKind.OGE)seenOge else seenEge
+                val total=remember(kind){ExamBank.questions.count{it.exam==kind}}
+                val shown=remember(kind,revision){ExamBank.questions.count{it.exam==kind&&it.id in seen}}
+                Text("Новых в текущем круге: "+(total-shown).coerceAtLeast(0)+" из $total",style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
             }
         }
-        item {
-            OutlinedButton(onClick = onLegacy, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
-                Text("Словарные тренировки")
-            }
-        }
-        topics.groupBy { it.section }.forEach { (section, sectionTopics) ->
-            item { SectionLabel(section) }
-            items(sectionTopics, key = { "${exam.name}:${it.number}" }) { topic ->
-                val pool = ExamBank.pool(exam, topic.number)
-                val left = pool.count { it.id !in seen }
-                Column(Modifier.animateContentSize()) {
-                    ExamTopicRow(topic, "${pool.size} упражнений · новых $left") { selected = if (selected == topic.number) -1 else topic.number }
-                    AnimatedVisibility(visible = selected == topic.number) {
-                        Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val max = if (left > 0) left else pool.size
-                            Text(if (left == 0) "Банк пройден. Начнём новый круг." else "Сколько новых заданий решать?",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(5, 10, 20, max).filter { it <= max }.distinct().ifEmpty { listOf(max) }.forEach { n ->
-                                    FilledTonalButton(onClick = { begin(topic.number, n) }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                                        Text(if (n == max) "Все ($n)" else "$n")
-                                    }
-                                }
+        if(catalog=="STUDY"||searching){
+            if(studyList.isNotEmpty()) item{SectionLabel("Тематический тренажёр")}
+            items(studyList,key={"study:"+it.id}){t->
+                val key="study:"+t.id
+                Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    OutlinedCard(onClick={selected=if(selected==key)"" else key},modifier=Modifier.fillMaxWidth(),shape=SheetShape){
+                        Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                            Column(Modifier.weight(1f)){
+                                Text(t.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium)
+                                Text(t.count.toString()+" заданий · "+t.description,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=2)
                             }
+                            Text("›",color=colors.primary)
+                        }
+                    }
+                    if(selected==key){
+                        PracticeSizes(t.count,!loadingSession){beginStudy(t.id,t.title,it)}
+                        val source=when(t.id) {
+                            "n-nn" -> "https://rus-ege.sdamgia.ru/test?theme=214"
+                            "pre-pri","y-i","z-s","hard-soft" -> "https://rus-ege.sdamgia.ru/test?category_id=381&filter=all&ttest=true"
+                            else -> null
+                        }
+                        if(source!=null)TextButton(onClick={openExternal(source)}){Text("Другие задания и ответы на РЕШУ ЕГЭ")}
+                    }
+                }
+            }
+            if(!searching)item{OutlinedButton(onClick=onLegacy,modifier=Modifier.fillMaxWidth()){Text("Дополнительные словарные тренировки")}}
+        }
+        exams.groupBy{(kind,t)->kind.label+" · "+t.section}.forEach{(section,sectionTopics)->
+            item{SectionLabel(section)}
+            items(sectionTopics,key={it.first.name+":"+it.second.number}){(kind,topic)->
+                val key=kind.name+":"+topic.number
+                val pool=remember(kind,topic.number){ExamBank.pool(kind,topic.number)}
+                val seen=if(kind==ExamKind.OGE)seenOge else seenEge
+                val left=remember(pool,seen){pool.count{it.id !in seen}}
+                Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    ExamTopicRow(topic,kind.label+" · "+pool.size+" заданий · новых $left"){selected=if(selected==key)"" else key}
+                    if(selected==key){
+                        PracticeSizes(if(left>0)left else pool.size,!loadingSession){begin(kind,topic.number,it)}
+                        if(kind==ExamKind.EGE){
+                            val source=when(topic.number){
+                                15->"https://rus-ege.sdamgia.ru/test?theme=214"
+                                10->"https://rus-ege.sdamgia.ru/test?category_id=381&filter=all&ttest=true"
+                                else->null
+                            }
+                            if(source!=null)TextButton(onClick={openExternal(source)}){Text("Другие задания и ответы на РЕШУ ЕГЭ")}
                         }
                     }
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        if(studyLoading)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
+        if(searching&&exams.isEmpty()&&studyList.isEmpty()&&!studyLoading)item{Text("Ничего не найдено. Попробуйте другое слово или номер задания.")}
+        item{
+            HorizontalDivider()
+            Text("Дополнительная практика в интернете",style=MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                TextButton(onClick={runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://rus-oge.sdamgia.ru/")))}}){Text("РЕШУ ОГЭ")}
+                TextButton(onClick={openExternal("https://rus-ege.sdamgia.ru/")}){Text("РЕШУ ЕГЭ")}
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(3.dp)){
+                TextButton(onClick={openExternal("https://rus-ege.sdamgia.ru/test?theme=214")}){Text("Н/НН")}
+                TextButton(onClick={openExternal("https://rus-ege.sdamgia.ru/test?category_id=381&filter=all&ttest=true")}){Text("Приставки · И/Ы")}
+            }
+            Text("Встроенные упражнения авторские и работают офлайн. Ссылки открываются в браузере.",style=MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PracticeSizes(max:Int,enabled:Boolean,begin:(Int)->Unit){
+    if(max<=0) return
+    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        listOf(5,10,20,50,max).filter{it<=max}.distinct().forEach{n->
+            FilledTonalButton(onClick={begin(n)},enabled=enabled,contentPadding=PaddingValues(horizontal=11.dp)){Text(if(n==max)"Все ($n)" else "$n")}
+        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PracticeSession(
-    questions: List<ExamQuestion>, variant: Boolean, onBack: () -> Unit,
-    onFinish: (List<ExamQuestion>) -> Unit, onRetry: (List<ExamQuestion>) -> Unit,
+    questions: List<ExamQuestion>, variant: Boolean, timed:Boolean, endElapsed:Long, endWall:Long,
+    studyTitle:String, imported:Boolean, onBack: () -> Unit,
+    onFinish: (List<ExamQuestion>) -> Unit, onRetry: (List<ExamQuestion>) -> Unit, onOpenAi:()->Unit,
 ) {
+    val context=LocalContext.current
     var index by rememberSaveable { mutableIntStateOf(0) }
     var drafts by rememberSaveable { mutableStateOf(ArrayList(List(questions.size) { "" })) }
     var checked by rememberSaveable { mutableStateOf(ArrayList(List(questions.size) { false })) }
+    var flagged by rememberSaveable { mutableStateOf(ArrayList(List(questions.size) { false })) }
     var result by rememberSaveable { mutableStateOf(false) }
+    var timeExpired by rememberSaveable { mutableStateOf(false) }
     var confirmFinish by remember { mutableStateOf(false) }
-    // A retry can contain exactly the same question IDs. Reset the screen only on a user-started retry.
-    val q = questions[index.coerceIn(0, questions.lastIndex)]
-    val answers = questions.indices.filter { questions[it].isCorrect(drafts.getOrElse(it) { "" }) }
-    val wrong = questions.indices.filterNot { it in answers }
+    var showSheet by rememberSaveable { mutableStateOf(false) }
+    var showWriting by rememberSaveable { mutableStateOf(false) }
+    var writing by remember { mutableStateOf<List<ExamWritingTask>>(emptyList()) }
+    var writingDrafts by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var writingReady by remember { mutableStateOf(false) }
+    LaunchedEffect(questions,variant) {
+        writing=withContext(Dispatchers.Default){if(variant)ExamBank.writingTasks(questions.first().exam,questions)else emptyList()}
+        if(writingDrafts.size!=writing.size) writingDrafts=ArrayList(List(writing.size){""})
+        writingReady=true
+    }
+    fun remaining()=ExamClock.remaining(endElapsed,endWall,android.os.SystemClock.elapsedRealtime(),System.currentTimeMillis())
+    var remainingMs by remember { mutableStateOf(if(timed)remaining() else 0L) }
+    val q = questions[index.coerceIn(0,questions.lastIndex)]
+    val answers = remember(result,questions,drafts){if(result) questions.indices.filter{questions[it].isCorrect(drafts.getOrElse(it){""})}.toSet()else emptySet()}
+    val wrong = remember(result,answers){if(result)questions.indices.filterNot{it in answers}else emptyList()}
     val colors = MaterialTheme.colorScheme
     val current = drafts[index]
     val locked = !variant && checked[index]
 
     fun update(value: String) {
-        drafts = ArrayList(drafts).apply { set(index, value) }
+        if(result||timed&&remaining()==0L)return
+        drafts = ArrayList(drafts).apply { set(index, value.take(500)) }
     }
     fun finish() {
-        result = true
+        if(result)return
+        result=true;confirmFinish=false;showSheet=false;showWriting=false
         onFinish(questions.filterIndexed { i, _ -> drafts[i].isNotBlank() })
     }
+    LaunchedEffect(timed,result,endElapsed,endWall) {
+        if(!timed||result)return@LaunchedEffect
+        while(!result) {
+            remainingMs=remaining()
+            if(remainingMs==0L){timeExpired=true;finish();break}
+            delay(1000)
+        }
+    }
 
+    if(showSheet)AlertDialog(
+        onDismissRequest={showSheet=false},title={Text("Бланк ответов")},
+        text={LazyColumn(Modifier.heightIn(max=450.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            items(questions.indices.toList(), key={it}){i->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("#"+(i+1),modifier=Modifier.width(38.dp),fontWeight=FontWeight.Bold)
+                    Text(drafts[i].ifBlank{"—"},modifier=Modifier.weight(1f),maxLines=1)
+                    if(flagged[i])Text("⚑",color=colors.primary)
+                    TextButton(onClick={index=i;showSheet=false}){Text("Открыть")}
+                }
+                HorizontalDivider()
+            }
+        }},
+        confirmButton={TextButton(onClick={showSheet=false}){Text("Закрыть")}},
+        dismissButton={Text("Отвечено: "+drafts.count{it.isNotBlank()},style=MaterialTheme.typography.labelSmall)})
+    if(showWriting&&writingReady&&writing.isNotEmpty())WritingDialog(writing,writingDrafts,timed&&!result,result,
+        onDraft={i,value->if(!result&&(!timed||remaining()>0L))writingDrafts=ArrayList(writingDrafts).apply{set(i,value.take(8_000))}},
+        onClose={showWriting=false},onOpenAi=onOpenAi)
     if (confirmFinish) {
         AlertDialog(onDismissRequest = { confirmFinish = false },
-            title = { Text("Завершить вариант?") },
-            text = { Text("Пропущено заданий: ${drafts.count { it.isBlank() }}. Можно вернуться к ним.") },
-            confirmButton = { TextButton(onClick = { confirmFinish = false; finish() }) { Text("Завершить") } },
+            title = { Text(if(timed)"Завершить экзамен?" else "Завершить вариант?") },
+            text = { Text("Пропущено заданий: "+drafts.count { it.isBlank() }+
+                (if(writing.isNotEmpty())". Письменных ответов: "+writingDrafts.count{it.isNotBlank()}+" из "+writing.size else "")+
+                ". Можно вернуться к ним.") },
+            confirmButton = { TextButton(onClick = ::finish) { Text("Завершить") } },
             dismissButton = { TextButton(onClick = { confirmFinish = false }) { Text("Продолжить") } })
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ExamTop(if (result) "Результат" else if (variant) "Тренировочный вариант" else "Задание ${q.number}",
-            if (result) "Проверьте ответы и повторите сложные места." else q.exam.label, onBack)
-        if (result) {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-                item {
-                    Card(shape = SheetShape, modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer)) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("${answers.size} / ${questions.size}", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                            Text("Верно: ${answers.size * 100 / questions.size}% · тренировочный результат (не баллы экзамена)")
-                            LinearProgressIndicator(progress = { answers.size.toFloat() / questions.size },
-                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(8.dp)))
+    val compactEditor=LocalConfiguration.current.screenHeightDp<540&&WindowInsets.ime.getBottom(LocalDensity.current)>0
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp,vertical=6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        if(!compactEditor || result)ExamTop(if(result)"Результат" else if(variant)q.exam.label+" · "+if(timed)"Экзамен" else if(imported)"Работа учителя" else "Вариант" else studyTitle.ifBlank{"Задание "+q.number},
+            if(result)"Разбор ответов" else if(timed) "До окончания · "+ExamClock.format(remainingMs) else if(variant)"Тренировочная работа" else (index+1).toString()+" из "+questions.size,onBack)
+        if(result){
+            LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=12.dp)){
+                item{
+                    Card(shape=SheetShape,modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.primaryContainer)){
+                        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                            if(timeExpired)Text("Время истекло. Экзамен завершён автоматически.",color=colors.onPrimaryContainer,fontWeight=FontWeight.Bold)
+                            Text(answers.size.toString()+" / "+questions.size,style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold)
+                            Text("Верно: "+(answers.size*100/questions.size)+"% · результат тестовой части, не экзаменационные баллы")
+                            LinearProgressIndicator(progress={answers.size.toFloat()/questions.size},modifier=Modifier.fillMaxWidth())
                         }
                     }
                 }
-                if (wrong.isNotEmpty()) item {
-                    Button(onClick = {
-                        // Reset before parent swaps the question set; avoids stale state when all answers were wrong.
-                        index = 0
-                        drafts = ArrayList(List(wrong.size) { "" })
-                        checked = ArrayList(List(wrong.size) { false })
-                        result = false
-                        onRetry(wrong.map { questions[it] })
-                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Повторить ошибки (${wrong.size})") }
-                }
-                items(questions.indices.toList(), key = { it }) { i ->
-                    val question = questions[i]
-                    val right = i in answers
-                    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(
-                        containerColor = if (right) colors.secondaryContainer else colors.errorContainer
-                    )) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${i + 1}. № ${question.number} · ${if (right) "Верно" else "Ошибка"}", fontWeight = FontWeight.Bold)
-                            Text(question.display(), style = MaterialTheme.typography.bodyMedium)
-                            Text("Ваш ответ: ${drafts[i].ifBlank { "нет ответа" }}")
-                            Text("Правильно: ${question.answer}", fontWeight = FontWeight.SemiBold)
-                            Text(question.explanation(), style = MaterialTheme.typography.bodySmall)
+                if(writing.isNotEmpty())item{OutlinedButton(onClick={showWriting=true},modifier=Modifier.fillMaxWidth()){Text("Письменная часть · проверить отдельно")}}
+                if(wrong.isNotEmpty())item{Button(onClick={onRetry(wrong.map{questions[it]})},modifier=Modifier.fillMaxWidth()){Text("Повторить ошибки ("+wrong.size+")")}}
+                items(questions.indices.toList(),key={it}){i->
+                    val question=questions[i]
+                    val right=i in answers
+                    Card(shape=RoundedCornerShape(14.dp),colors=CardDefaults.cardColors(containerColor=if(right)colors.secondaryContainer else colors.errorContainer)){
+                        Column(Modifier.fillMaxWidth().padding(13.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                            Text((i+1).toString()+". № "+question.number+" · "+if(right)"Верно" else "Ошибка",fontWeight=FontWeight.Bold)
+                            Text(question.display(),style=MaterialTheme.typography.bodyMedium)
+                            Text("Ваш ответ: "+drafts[i].ifBlank{"нет ответа"})
+                            Text("Правильно: "+question.answer,fontWeight=FontWeight.SemiBold)
+                            Text(question.explanation(),style=MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
-            Button(onClick = onBack, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).heightIn(min = 52.dp)) { Text("К выбору заданий") }
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${index + 1} из ${questions.size}", style = MaterialTheme.typography.labelLarge)
-                Text("Отвечено: ${drafts.count { it.isNotBlank() }}", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+            Button(onClick=onBack,modifier=Modifier.fillMaxWidth().padding(bottom=6.dp).heightIn(min=46.dp)){Text("К выбору заданий")}
+        }else{
+            if(timed&&compactEditor)Text("До окончания · "+ExamClock.format(remainingMs),color=if(remainingMs<300_000)colors.error else colors.primary,fontWeight=FontWeight.SemiBold)
+            if(!compactEditor)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                Text((index+1).toString()+" из "+questions.size,style=MaterialTheme.typography.labelLarge)
+                Text("Отвечено: "+drafts.count{it.isNotBlank()},style=MaterialTheme.typography.labelLarge,color=colors.onSurfaceVariant)
             }
-            LinearProgressIndicator(progress = { (index + 1).toFloat() / questions.size },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(8.dp)))
-            if (variant) {
-                // Compact navigation between test items, useful when skipping a difficult question.
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(questions.indices.toList(), key = { it }) { n ->
-                        FilterChip(selected = n == index, onClick = { index = n }, label = {
-                            Text(if (drafts[n].isBlank()) "${n + 1}" else "${n + 1} ✓")
+            if(!compactEditor)LinearProgressIndicator(progress={(index+1).toFloat()/questions.size},modifier=Modifier.fillMaxWidth().height(4.dp),trackColor=colors.outlineVariant)
+            if(variant&&!compactEditor){
+                val questionScroll=rememberLazyListState()
+                LaunchedEffect(index){if(index !in questionScroll.firstVisibleItemIndex..(questionScroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1))questionScroll.scrollToItem(index)}
+                LazyRow(state=questionScroll,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    items(questions.indices.toList(),key={it}){n->
+                        FilterChip(selected=n==index,onClick={index=n},label={
+                            Text((n+1).toString()+(if(drafts[n].isNotBlank())" ✓" else "")+(if(flagged[n])" ⚑" else ""),style=MaterialTheme.typography.labelMedium)
                         })
                     }
                 }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+                    TextButton(onClick={showSheet=true},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=1.dp)){Text("Бланк ответов",style=MaterialTheme.typography.labelMedium)}
+                    FilterChip(selected=flagged[index],onClick={flagged=ArrayList(flagged).apply{set(index,!get(index))}},
+                        label={Text(if(flagged[index])"Отмечено" else "Отметить",style=MaterialTheme.typography.labelMedium)})
+                }
+                if(writing.isNotEmpty())TextButton(onClick={showWriting=true},contentPadding=PaddingValues(0.dp),modifier=Modifier.heightIn(min=36.dp)){Text("Письменная часть",style=MaterialTheme.typography.labelMedium)}
             }
-            AnimatedContent(targetState = index, transitionSpec = { fadeIn() togetherWith fadeOut() },
-                modifier = Modifier.weight(1f), label = "exam question") { page ->
-                // Read the displayed question and its answer from page, not the incoming target.
-                val displayed = questions[page]
-                val value = drafts.getOrElse(page) { "" }
-                val isLocked = !variant && checked.getOrElse(page) { false }
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Card(Modifier.fillMaxWidth(), shape = SheetShape,
-                        colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)) {
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("№ ${displayed.number} · ${ExamBank.title(displayed.exam, displayed.number)}", style = MaterialTheme.typography.labelLarge,
-                                color = colors.primary, fontWeight = FontWeight.Bold)
-                            Text(displayed.prompt, style = MaterialTheme.typography.titleMedium)
+            Box(Modifier.weight(1f)){key(index){
+                val displayed=questions[index]
+                val value=drafts[index]
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Card(Modifier.fillMaxWidth(),shape=SheetShape,colors=CardDefaults.cardColors(containerColor=colors.surface)){
+                        Column(Modifier.padding(13.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            Text(studyTitle.ifBlank{"№ "+displayed.number+" · "+ExamBank.title(displayed.exam,displayed.number)},style=MaterialTheme.typography.labelLarge,color=colors.primary,fontWeight=FontWeight.Medium)
+                            Text(displayed.prompt,style=MaterialTheme.typography.bodyLarge,color=colors.onSurface)
                         }
                     }
-                    if (displayed.options.isNotEmpty()) {
-                        displayed.options.forEachIndexed { n, option ->
-                            val number = (n + 1).toString()
-                            val selected = value == number
-                            val correct = isLocked && displayed.isCorrect(number)
-                            val bg = when {
-                                correct -> colors.secondaryContainer
-                                isLocked && selected -> colors.errorContainer
-                                selected -> colors.primaryContainer
-                                else -> colors.surfaceVariant.copy(alpha = .65f)
-                            }
-                            Card(onClick = { if (page == index && !isLocked) update(number) },
-                                enabled = !isLocked && page == index, modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(
-                                    containerColor = bg, disabledContainerColor = bg)) {
-                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    RadioButton(selected = selected, onClick = null, enabled = !isLocked)
-                                    Text("${n + 1}. $option", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.onSurface)
-                                    if (correct) Text("✓", color = colors.primary)
+                    if(displayed.ordered){
+                        OutlinedTextField(value,{if(!locked)update(it)},label={Text("Ответ в порядке соответствий")},placeholder={Text("Например: 23154")},enabled=!locked,
+                            modifier=Modifier.fillMaxWidth(),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+                    }else if(displayed.options.isNotEmpty()){
+                        displayed.options.forEachIndexed{n,option->
+                            val number=(n+1).toString()
+                            val selected=if(displayed.multi)number in value else value==number
+                            val correct=locked&&(if(displayed.multi)number in displayed.answer else displayed.isCorrect(number))
+                            val bg=when{correct->colors.secondaryContainer;locked&&selected->colors.errorContainer;selected->colors.primaryContainer;else->colors.surfaceVariant.copy(alpha=.65f)}
+                            Card(onClick={if(!locked)update(if(displayed.multi){if(selected)value.replace(number,"")else(value+number).toList().sorted().joinToString("")}else number)},
+                                enabled=!locked,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp),
+                                colors=CardDefaults.cardColors(containerColor=bg,disabledContainerColor=bg)){
+                                Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    if(displayed.multi)Checkbox(checked=selected,onCheckedChange=null,enabled=!locked)else RadioButton(selected=selected,onClick=null,enabled=!locked)
+                                    Text(number+". "+option,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,color=colors.onSurface)
+                                    if(correct)Text("✓",color=colors.primary)
                                 }
                             }
                         }
-                    } else if (displayed.multi) {
-                        val positions = Regex("\\((\\d+)\\)").findAll(displayed.prompt).map { it.groupValues[1] }.distinct().toList()
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            positions.forEach { pos ->
-                                FilterChip(selected = value.contains(pos), onClick = {
-                                    if (page == index && !isLocked)
-                                        update(if (pos in value) value.replace(pos, "") else (value + pos).toList().sorted().joinToString(""))
-                                }, enabled = !isLocked, label = { Text(pos, style = MaterialTheme.typography.titleMedium) })
+                    }else if(displayed.multi){
+                        val positions=Regex("\\((\\d+)\\)").findAll(displayed.prompt).map{it.groupValues[1]}.distinct().toList()
+                        if(positions.isNotEmpty()&&positions.all{it.length==1}){
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                                positions.forEach{pos->FilterChip(selected=value.contains(pos),onClick={if(!locked)update(if(pos in value)value.replace(pos,"")else(value+pos).toList().sorted().joinToString(""))},
+                                    enabled=!locked,label={Text(pos)})}
                             }
-                        }
-                        Text("Ответ: ${value.ifBlank { "выберите позиции" }}", style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        OutlinedTextField(value = value, onValueChange = { if (page == index && !isLocked) update(it) },
-                            label = { Text("Ваш ответ") }, modifier = Modifier.fillMaxWidth(), enabled = !isLocked,
-                            singleLine = true)
-                    }
-                    if (isLocked) {
-                        val good = displayed.isCorrect(value)
-                        Surface(shape = RoundedCornerShape(16.dp), color = if (good) colors.secondaryContainer else colors.errorContainer) {
-                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(if (good) "Верный ответ" else "Правильный ответ: ${displayed.answer}", fontWeight = FontWeight.Bold)
+                            Text("Ответ: "+value.ifBlank{"выберите позиции"},style=MaterialTheme.typography.bodyMedium)
+                        }else OutlinedTextField(value,{if(!locked)update(it)},label={Text("Ваш ответ")},modifier=Modifier.fillMaxWidth(),enabled=!locked,singleLine=true)
+                    }else OutlinedTextField(value,{if(!locked)update(it)},label={Text("Ваш ответ")},modifier=Modifier.fillMaxWidth(),enabled=!locked,singleLine=true)
+                    if(locked){
+                        Surface(shape=RoundedCornerShape(12.dp),color=if(displayed.isCorrect(value))colors.secondaryContainer else colors.errorContainer){
+                            Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                                Text(if(displayed.isCorrect(value))"Верный ответ" else "Правильный ответ: "+displayed.answer,fontWeight=FontWeight.Bold)
                                 Text(displayed.explanation())
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                 }
+            }}
+            if(variant){
+                Row(Modifier.fillMaxWidth().padding(bottom=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    OutlinedButton(onClick={index--},enabled=index>0,modifier=Modifier.weight(1f).heightIn(min=46.dp)){Text("Назад")}
+                    Button(onClick={if(index==questions.lastIndex)confirmFinish=true else index++},modifier=Modifier.weight(1f).heightIn(min=46.dp)){
+                        Text(if(index==questions.lastIndex)"Завершить" else "Далее")
+                    }
+                }
+            }else Button(onClick={if(!locked)checked=ArrayList(checked).apply{set(index,true)}else if(index==questions.lastIndex)finish()else index++},
+                enabled=current.isNotBlank(),modifier=Modifier.fillMaxWidth().padding(bottom=6.dp).heightIn(min=46.dp)){
+                Text(if(!locked)"Проверить" else if(index==questions.lastIndex)"Результат" else "Следующее задание")
             }
-            if (variant) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { index-- }, enabled = index > 0, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("Назад") }
-                    Button(onClick = { if (index == questions.lastIndex) { if (drafts.any { it.isBlank() }) confirmFinish = true else finish() } else index++ },
-                        modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text(if (index == questions.lastIndex) "Завершить" else "Далее") }
+        }
+    }
+}
+
+@Composable
+private fun WritingDialog(tasks:List<ExamWritingTask>,drafts:List<String>,examRunning:Boolean,completed:Boolean,
+                          onDraft:(Int,String)->Unit,onClose:()->Unit,onOpenAi:()->Unit){
+    val context=LocalContext.current
+    var tab by rememberSaveable{mutableIntStateOf(0)}
+    var error by remember{mutableStateOf("")}
+    val task=tasks[tab.coerceIn(0,tasks.lastIndex)]
+    val value=drafts.getOrElse(tab){""}
+    val count=if(task.number==27)AiEssay.wordCount(value,task.problem.orEmpty()) else value.trim().split(Regex("\\s+")).count{it.isNotBlank()}
+    val words=if(task.number==27)150 else 70
+    var tts by remember{mutableStateOf<TextToSpeech?>(null)}
+    var ttsReady by remember{mutableStateOf(false)}
+    // No original exam audio is embedded. The system can read the original training source offline.
+    DisposableEffect(task.number){
+        if(task.number==1&&task.sourceText!=null){
+            val speech=TextToSpeech(context.applicationContext){status->ttsReady=status==TextToSpeech.SUCCESS}
+            tts=speech
+        }
+        onDispose{ttsReady=false;tts?.stop();tts?.shutdown();tts=null}
+    }
+    fun essay(check:Boolean){
+        val source=task.sourceText
+        val problem=task.problem
+        if(source.isNullOrBlank()||problem.isNullOrBlank()){error="В этом задании нет исходного текста для проверки.";return}
+        if(!AiEssay.Request(source,problem,if(check)value else null).valid()){
+            error="Для анализа ИИ: исходный текст до 5000 символов, сочинение до 3500, общий объём до 6000. Сократите текст, не удаляя оригинал."
+            return
+        }
+        val background=context.getSharedPreferences("p",0).getBoolean("ai_background",true)
+        val chat=AiChatController.requestEssay(context,source,problem,if(check)value else null,background)
+        if(chat==null){error="ИИ занят или ещё не готов. Откройте ИИ и повторите позже.";return}
+        AiChatController.openChatId(chat)
+        onClose();onOpenAi()
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest=onClose,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+        Surface(shape=RoundedCornerShape(18.dp),modifier=Modifier.fillMaxWidth(.94f).fillMaxHeight(.9f)){
+            Column(Modifier.fillMaxSize().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Письменная часть",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+                if(tasks.size>1)Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                    tasks.forEachIndexed{i,t->FilterChip(selected=i==tab,onClick={tab=i;error=""},label={Text("№ "+t.number)})}
                 }
-            } else {
-                Button(onClick = {
-                    if (!locked) checked = ArrayList(checked).apply { set(index, true) }
-                    else if (index == questions.lastIndex) finish()
-                    else index++
-                }, enabled = current.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).heightIn(min = 52.dp)) {
-                    Text(if (!locked) "Проверить" else if (index == questions.lastIndex) "Результат" else "Следующее задание")
-                }
+                Text("Эта часть не оценивается автоматически.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                key(tab){Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("№ "+task.number+" · "+task.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                    Text(task.prompt,style=MaterialTheme.typography.bodyMedium)
+                    if(task.number==1&&task.sourceText!=null){
+                        Button(enabled=ttsReady,onClick={
+                            val speech=tts
+                            val voice=runCatching{speech?.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="ru"}}.getOrNull()
+                            if(speech!=null&&voice!=null&&speech.setVoice(voice)==TextToSpeech.SUCCESS){
+                                speech.speak(task.sourceText,TextToSpeech.QUEUE_FLUSH,null,"teacher-exposition")
+                            }else error="Установите локальный русский голос в настройках устройства."
+                        }){Text("Прочитать текст")}
+                        Text("Озвучивание учебного текста установленным голосом, не экзаменационная аудиозапись.",style=MaterialTheme.typography.bodySmall)
+                    }else if(task.sourceText!=null&&!task.prompt.contains(task.sourceText)) Text(task.sourceText,style=MaterialTheme.typography.bodyMedium)
+                    OutlinedTextField(value,{onDraft(tab,it)},modifier=Modifier.fillMaxWidth(),minLines=5,maxLines=12,
+                        label={Text("Ваш письменный ответ")},readOnly=completed)
+                    Text("Примерно слов: $count · ориентир от $words",style=MaterialTheme.typography.labelMedium)
+                    if(task.number==27&&!task.sourceText.isNullOrBlank()&&!task.problem.isNullOrBlank()){
+                        if(examRunning)Text("Помощь ИИ доступна после окончания экзамена.",style=MaterialTheme.typography.bodySmall)
+                        else{
+                            Button(onClick={essay(true)},enabled=value.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("Проверить сочинение")}
+                            OutlinedButton(onClick={essay(false)},modifier=Modifier.fillMaxWidth()){Text("Пример сочинения")}
+                            Text("Локальная модель даст тренировочную оценку, не официальный балл.",style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+                }}
+                Button(onClick=onClose,modifier=Modifier.fillMaxWidth()){Text("Закрыть")}
             }
         }
     }
@@ -417,20 +722,20 @@ private fun PracticeSession(
 /** Durable collection, storing full question snapshots as well as IDs. Changes in a later bank do not change a teacher's old works. */
 private data class SavedExam(
     val id: String, val title: String, val exam: ExamKind, val created: String,
-    val papers: List<List<ExamQuestion>>
+    val papers: List<List<ExamQuestion>>, val thematic:Boolean=false
 )
 
 private object ExamCollection {
     private const val PREF = "teacher_exam_collection_v1"
     fun encode(work: SavedExam): JSONObject = JSONObject().apply {
-        put("id", work.id); put("title", work.title); put("exam", work.exam.name); put("created", work.created)
+        put("id", work.id); put("title", work.title); put("exam", work.exam.name); put("created", work.created);put("thematic",work.thematic)
         put("papers", JSONArray().apply {
             work.papers.forEach { paper ->
                 put(JSONArray().apply {
                     paper.forEach { q ->
                         put(JSONObject().apply {
                             put("id", q.id); put("number", q.number); put("prompt", q.prompt); put("answer", q.answer)
-                            put("note", q.note); put("multi", q.multi)
+                            put("note", q.note); put("multi", q.multi);put("ordered",q.ordered);q.passageId?.let{put("passageId",it)}
                             put("options", JSONArray(q.options)); put("alternatives", JSONArray(q.alternatives))
                         })
                     }
@@ -448,11 +753,12 @@ private object ExamCollection {
                 val q = a.getJSONObject(i)
                 fun array(key: String) = q.getJSONArray(key).let { ar -> List(ar.length()) { ar.getString(it) } }
                 ExamQuestion(q.getString("id"), exam, q.getInt("number"), q.getString("prompt"), array("options"),
-                    q.getString("answer"), q.getString("note"), q.getBoolean("multi"), array("alternatives"))
+                    q.getString("answer"), q.getString("note"), q.getBoolean("multi"), array("alternatives"),
+                    q.optBoolean("ordered",false),q.optString("passageId","").takeIf{it.isNotBlank()})
             }
         }
         require(all.isNotEmpty() && all.all { it.isNotEmpty() })
-        return SavedExam(j.getString("id"), j.getString("title"), exam, j.getString("created"), all)
+        return SavedExam(j.getString("id"), j.getString("title"), exam, j.getString("created"), all,j.optBoolean("thematic",false))
     }
 
     fun load(context: Context): List<SavedExam> {
@@ -516,43 +822,65 @@ fun ExamBuilderScreen(onBack: () -> Unit) {
     val counts = remember(countsEncoded) { countsEncoded.mapNotNull { s ->
         val p = s.split(":"); if (p.size == 2) p[0].toIntOrNull()?.let { n -> p[1].toIntOrNull()?.let { n to it } } else null
     }.toMap() }
-    var saved by remember { mutableStateOf(ExamCollection.load(context)) }
+    var thematic by rememberSaveable { mutableStateOf(false) }
+    var studyQuery by rememberSaveable { mutableStateOf("") }
+    var studyCountsEncoded by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val studyCounts=remember(studyCountsEncoded){studyCountsEncoded.mapNotNull{entry->entry.split(":").takeIf{it.size==2}?.let{p->p[1].toIntOrNull()?.let{p[0] to it}}}.toMap()}
+    var saved by remember { mutableStateOf<List<SavedExam>>(emptyList()) }
+    var collectionReady by remember { mutableStateOf(false) }
+    var writingCollection by remember { mutableStateOf(false) }
     var mode by rememberSaveable { mutableStateOf("build") }
     var previewId by rememberSaveable { mutableStateOf<String?>(null) }
     // Saved-state bundles have size limits. Store large drafts privately on disk instead of putting worksheet JSON in a Bundle.
-    var preview by remember { mutableStateOf<SavedExam?>(previewId?.let { id -> saved.firstOrNull { it.id == id } ?: ExamCollection.getDraft(context, id) }) }
+    var preview by remember { mutableStateOf<SavedExam?>(null) }
+    LaunchedEffect(Unit){
+        val loaded=withContext(Dispatchers.IO){
+            ExamAssets.prepare(context.applicationContext)
+            ExamBank.questions.size;ExamBank.pool(ExamKind.EGE,4)
+            val all=ExamCollection.load(context)
+            all to previewId?.let{id->all.firstOrNull{it.id==id}?:ExamCollection.getDraft(context,id)}
+        }
+        saved=loaded.first;preview=loaded.second;collectionReady=true
+    }
     var generating by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val activePreview = preview
     var delete by remember { mutableStateOf<SavedExam?>(null) }
     var notice by remember { mutableStateOf("") }
-    val total = counts.values.sum()
+    val total = if(thematic)studyCounts.values.sum()else counts.values.sum()
     val topics = ExamBank.topics(exam)
     val color = MaterialTheme.colorScheme
 
     fun setCounts(value: Map<Int, Int>) { countsEncoded = ArrayList(value.filterValues { it > 0 }.map { "${it.key}:${it.value}" }) }
+    fun setStudyCounts(value:Map<String,Int>){studyCountsEncoded=ArrayList(value.filterValues{it>0}.map{it.key+":"+it.value})}
     fun save(work: SavedExam) {
-        if (saved.none { it.id == work.id }) {
-            saved = listOf(work) + saved
-            ExamCollection.put(context, saved)
-            notice = "Сохранено в сборник"
+        if (!writingCollection && saved.none { it.id == work.id }) {
+            val next=listOf(work)+saved
+            writingCollection=true
+            scope.launch {
+                val outcome=withContext(Dispatchers.IO){runCatching{ExamCollection.put(context,next)}}
+                if(outcome.isSuccess){saved=next;notice="Сохранено в сборник"}else notice="Не удалось сохранить работу"
+                writingCollection=false
+            }
         }
     }
-    fun closePreview() { preview = null; previewId = null; ExamCollection.clearDraft(context) }
+    fun closePreview() { preview = null; previewId = null; scope.launch{withContext(Dispatchers.IO){ExamCollection.clearDraft(context)}} }
     fun createPreview() {
         if (generating || total !in 1..120) return
         generating = true
         notice = ""
-        val chosenExam = exam
+        val chosenExam = if(thematic)ExamKind.EGE else exam
+        val chooseThemes=thematic
+        val chosenStudy=studyCounts.toMap()
         val chosenCounts = counts.toMap()
         val chosenCopies = copies
         val chosenTitle = title.trim().ifBlank { "Работа по русскому языку" }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val papers = ExamBank.variants(chosenExam, chosenCounts, chosenCopies)
+                    val papers = if(chooseThemes)StudyPaperBuilder.build(chosenStudy,chosenCopies)else ExamBank.variants(chosenExam, chosenCounts, chosenCopies)
                     val work = SavedExam(UUID.randomUUID().toString(), chosenTitle, chosenExam,
-                        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("ru")).format(Date()), papers)
+                        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("ru")).format(Date()), papers,chooseThemes)
                     ExamCollection.storeDraft(context, work)
                     work
                 }
@@ -568,13 +896,37 @@ fun ExamBuilderScreen(onBack: () -> Unit) {
     delete?.let { work ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text("Удалить работу?") }, text = { Text(work.title) },
             confirmButton = { TextButton(onClick = {
-                saved = saved.filterNot { it.id == work.id }; ExamCollection.put(context, saved); delete = null
+                val next=saved.filterNot{it.id==work.id};delete=null
+                if(!writingCollection){
+                    writingCollection=true
+                    scope.launch{
+                        val result=withContext(Dispatchers.IO){runCatching{ExamCollection.put(context,next)}}
+                        if(result.isSuccess)saved=next else notice="Не удалось удалить работу"
+                        writingCollection=false
+                    }
+                }
             }) { Text("Удалить", color = color.error) } }, dismissButton = { TextButton(onClick = { delete = null }) { Text("Отмена") } })
+    }
+    if(!collectionReady){
+        Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            ExamTop("Конструктор","Загружаем сборник",onBack);LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        return
     }
     if (activePreview != null) {
         ExamPreview(activePreview, activePreview.id in saved.map { it.id }, onBack = ::closePreview,
             onSave = { save(activePreview) })
         return
+    }
+    var allStudyTopics by remember{mutableStateOf<List<StudyTopic>>(emptyList())}
+    var studyCatalog by remember{mutableStateOf<List<StudyTopic>>(emptyList())}
+    var loadingStudy by remember{mutableStateOf(false)}
+    LaunchedEffect(thematic,studyQuery){
+        if(thematic){
+            loadingStudy=true
+            val data=withContext(Dispatchers.Default){val all=ExamBank.studyTopics();all to if(studyQuery.isBlank())all else ExamBank.studyTopics(studyQuery)}
+            allStudyTopics=data.first;studyCatalog=data.second;loadingStudy=false
+        }else{studyCatalog=emptyList();loadingStudy=false}
     }
     Column(Modifier.fillMaxSize()) {
       LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -609,8 +961,19 @@ fun ExamBuilderScreen(onBack: () -> Unit) {
                 }
             }
         } else {
-            item { ExamSwitcher(exam) { examName = it.name; setCounts(emptyMap()) } }
             item {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                    listOf("OGE" to "ОГЭ","EGE" to "ЕГЭ","STUDY" to "Темы").forEach{(id,label)->
+                        FilterChip(selected=if(id=="STUDY")thematic else !thematic&&examName==id,onClick={
+                            thematic=id=="STUDY";if(!thematic){examName=id;setCounts(emptyMap())}
+                        },label={Text(label)},modifier=Modifier.weight(1f))
+                    }
+                }
+            }
+            if(thematic)item{
+                OutlinedTextField(studyQuery,{studyQuery=it},label={Text("Поиск по темам")},modifier=Modifier.fillMaxWidth(),singleLine=true)
+                TextButton(onClick={setStudyCounts(emptyMap());studyQuery=""}){Text("Сбросить выбор")}
+            }else item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { setCounts(topics.associate { it.number to 1 }) }, modifier = Modifier.weight(1f)) { Text("Все типы × 1") }
                     TextButton(onClick = { setCounts(emptyMap()) }, modifier = Modifier.weight(1f)) { Text("Сбросить выбор") }
@@ -630,7 +993,16 @@ fun ExamBuilderScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            topics.groupBy { it.section }.forEach { (section, rows) ->
+            if(thematic){
+                if(loadingStudy)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
+                else if(studyCatalog.isEmpty())item{Text("Темы не найдены")}
+                items(studyCatalog,key={"theme:"+it.id}){topic->
+                    val value=studyCounts[topic.id]?:0
+                    Surface(shape=RoundedCornerShape(14.dp),color=if(value>0)color.primaryContainer else color.surfaceVariant.copy(alpha=.6f)){
+                        Box(Modifier.padding(12.dp)){QuantityRow(topic.title,topic.count.toString()+" в банке",value,minOf(topic.count,value+120-total)){setStudyCounts(studyCounts+(topic.id to it))}}
+                    }
+                }
+            }else topics.groupBy { it.section }.forEach { (section, rows) ->
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         SectionLabel(section)
@@ -654,9 +1026,9 @@ fun ExamBuilderScreen(onBack: () -> Unit) {
                 }
             }
             item {
-                Text("Авторский учебный банк. Можно выбрать до 120 заданий в одном варианте. Сочинение и изложение в конструктор пока не входят.",
+                Text(if(thematic)"Тематическая работа: до 120 разных упражнений, ключи отдельно." else "Авторский учебный банк. До 120 заданий в одном варианте. Для полного варианта письменные задания проверяются отдельно.",
                     style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
-                if (total > 0 && counts.any { (n, v) -> v * copies > ExamBank.pool(exam, n).size }) {
+                if (total>0&&(if(thematic)studyCounts.any{(id,n)->allStudyTopics.firstOrNull{it.id==id}?.let{n*copies>it.count}==true}else counts.any{(n,v)->v*copies>ExamBank.pool(exam,n).size})) {
                     Text("В некоторых темах банк меньше запрошенного объёма: упражнения будут повторяться между вариантами после исчерпания банка.",
                         style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                 }
@@ -689,9 +1061,44 @@ private fun ExamPreview(work: SavedExam, isSaved: Boolean, onBack: () -> Unit, o
     var number by rememberSaveable(work.id) { mutableIntStateOf(0) }
     var keys by rememberSaveable(work.id) { mutableStateOf(false) }
     var notes by rememberSaveable(work.id) { mutableStateOf(false) }
-    val content = remember(work, number, notes) {
-        ExamBank.worksheet(work.exam, work.papers[number], "${work.title} — вариант ${number + 1}", notes)
+    val scope=rememberCoroutineScope()
+    var content by remember { mutableStateOf("" to "") }
+    var previewLoading by remember{mutableStateOf(false)}
+    var linkValue by rememberSaveable { mutableStateOf("") }
+    var linkError by remember { mutableStateOf("") }
+    var preparingLink by remember{mutableStateOf(false)}
+    LaunchedEffect(work,number,notes){
+        previewLoading=true
+        content=withContext(Dispatchers.Default){ExamBank.worksheet(work.exam,work.papers[number],work.title+" — вариант "+(number+1),notes)}
+        previewLoading=false
     }
+    fun createAssignmentLink(){
+        if(preparingLink)return
+        val paper=work.papers[number]
+        preparingLink=true;linkError=""
+        scope.launch{
+            val outcome=withContext(Dispatchers.Default){runCatching {
+                val generated=AssignmentLink.encode(work.exam,paper)
+                // Sender and receiver use identical validation. Older snapshots still export to text.
+                AssignmentLink.decode(generated,ExamBank::find)
+                generated
+            }}
+            outcome.onSuccess{linkValue=it}.onFailure{linkError=it.localizedMessage?.take(160)?:"Не удалось создать ссылку."}
+            preparingLink=false
+        }
+    }
+    if(linkValue.isNotBlank())AlertDialog(onDismissRequest={linkValue=""},title={Text("Ссылка на вариант")},
+        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Отправьте ученику только эту ссылку. Она открывает текущий вариант в актуальной версии TeacherHelper. Ключи и личные данные не включены.")
+            SelectionContainer{Text(linkValue,style=MaterialTheme.typography.bodySmall,maxLines=5)}
+            TextButton(onClick={
+                val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Работа TeacherHelper",linkValue))
+                linkValue=""
+            }){Text("Скопировать ссылку")}
+        }},
+        confirmButton={TextButton(onClick={shareExam(context,linkValue,"Ссылка на работу");linkValue=""}){Text("Поделиться")}},
+        dismissButton={TextButton(onClick={linkValue=""}){Text("Закрыть")}})
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ExamTop(work.title, "${work.exam.label} · ${work.papers.size} вар. · ${work.papers[number].size} заданий", onBack)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -706,10 +1113,15 @@ private fun ExamPreview(work: SavedExam, isSaved: Boolean, onBack: () -> Unit, o
         }
         Surface(modifier = Modifier.weight(1f).fillMaxWidth(), shape = SheetShape, color = MaterialTheme.colorScheme.surfaceVariant) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                SelectionContainer { Text(if (keys) content.second else content.first, style = MaterialTheme.typography.bodyLarge) }
+                if(previewLoading)LinearProgressIndicator(Modifier.fillMaxWidth())else
+                    SelectionContainer { Text(if (keys) content.second else content.first, style = MaterialTheme.typography.bodyMedium) }
             }
         }
-        Button(onClick = {
+        Button(onClick=::createAssignmentLink,enabled=!preparingLink,modifier=Modifier.fillMaxWidth().heightIn(min=46.dp)){
+            Text(if(preparingLink)"Создаём ссылку…" else "Отправить вариант по ссылке")
+        }
+        if(linkError.isNotBlank())Text(linkError,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = {
             val all = work.papers.mapIndexed { i, paper ->
                 val (tasks, answers) = ExamBank.worksheet(work.exam, paper, "${work.title} — вариант ${i + 1}", notes)
                 if (keys) answers else tasks

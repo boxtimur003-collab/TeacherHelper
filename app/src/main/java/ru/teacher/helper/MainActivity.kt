@@ -7,7 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -44,35 +46,64 @@ class Prefs(ctx: Context) {
     var motion: Boolean
         get() = p.getBoolean("motion", true)
         set(v) { p.edit().putBoolean("motion", v).apply() }
+    var wallpaper: String
+        get() = p.getString("wallpaper", "plain") ?: "plain"
+        set(v) { p.edit().putString("wallpaper", v).apply() }
+    var fontScale: Float
+        get() = p.getFloat("font_scale", 1f).coerceIn(.85f, 1.3f)
+        set(v) { p.edit().putFloat("font_scale", v.coerceIn(.85f, 1.3f)).apply() }
+    var aiBackground: Boolean
+        get() = p.getBoolean("ai_background", true)
+        set(v) { p.edit().putBoolean("ai_background", v).apply() }
 }
 
 class MainActivity : ComponentActivity() {
     private var openUpdates by mutableIntStateOf(0)
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
+    private var openAi by mutableIntStateOf(0)
+    private var incomingAssignment by mutableStateOf<String?>(null)
+    private fun handleIntent(intent: Intent) {
         if(intent.getBooleanExtra(UpdateDownloadService.OPEN_UPDATES,false)) {
             intent.removeExtra(UpdateDownloadService.OPEN_UPDATES)
             openUpdates++
         }
+        if(intent.action == Intent.ACTION_VIEW) {
+            val value = intent.dataString.orEmpty()
+            if(AssignmentLink.looksLikeLink(value)) incomingAssignment = value
+        }
+        if(intent.getBooleanExtra("teacher_open_ai",false)) {
+            intent.removeExtra("teacher_open_ai")
+            intent.getStringExtra("teacher_ai_chat_id")?.let { AiChatController.openChatId(it) }
+            intent.removeExtra("teacher_ai_chat_id")
+            openAi++
+        }
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
     }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= 10) LocalAi.trim()
+        if (level >= 10) AiChatController.trim()
+    }
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) AiChatController.cancelForegroundOnly()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if(intent.getBooleanExtra(UpdateDownloadService.OPEN_UPDATES,false)) {
-            intent.removeExtra(UpdateDownloadService.OPEN_UPDATES)
-            openUpdates++
-        }
+        AiChatController.initialize(this)
+        handleIntent(intent)
         enableEdgeToEdge()
         setContent {
             val prefs = remember { Prefs(applicationContext) }
             var theme by rememberSaveable { mutableStateOf(prefs.theme) }
             var accent by rememberSaveable { mutableStateOf(prefs.accent) }
             var motion by rememberSaveable { mutableStateOf(prefs.motion) }
+            var wallpaper by rememberSaveable { mutableStateOf(prefs.wallpaper) }
+            var fontScale by rememberSaveable { mutableFloatStateOf(prefs.fontScale) }
+            var aiBackground by rememberSaveable { mutableStateOf(prefs.aiBackground) }
             val dark = when (theme) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -80,11 +111,16 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            TeacherTheme(dark, accent) {
+            TeacherTheme(dark, accent, wallpaper, fontScale) {
                 App(prefs, theme, accent, motion,
                     { prefs.theme = it; theme = it },
                     { prefs.accent = it; accent = it },
-                    { prefs.motion = it; motion = it }, openUpdates)
+                    { prefs.motion = it; motion = it }, openUpdates,
+                    wallpaper, fontScale, aiBackground,
+                    { prefs.wallpaper = it; wallpaper = it },
+                    { prefs.fontScale = it; fontScale = prefs.fontScale },
+                    { prefs.aiBackground = it; aiBackground = it },
+                    openAi, incomingAssignment, { incomingAssignment=null;intent.data=null })
             }
         }
     }
@@ -95,17 +131,28 @@ private val tabs = listOf(0 to "Главная", 4 to "Фото", 16 to "Тес�
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
-        onTheme: (String) -> Unit, onAccent: (String) -> Unit, onMotion: (Boolean) -> Unit, openUpdates: Int = 0) {
+        onTheme: (String) -> Unit, onAccent: (String) -> Unit, onMotion: (Boolean) -> Unit, openUpdates: Int = 0,
+        wallpaper: String = "plain", fontScale: Float = 1f, aiBackground: Boolean = true,
+        onWallpaper: (String)->Unit = {}, onFontScale: (Float)->Unit = {}, onAiBackground: (Boolean)->Unit = {},
+        openAi: Int = 0, incomingAssignment: String? = null, onAssignmentConsumed: ()->Unit = {}) {
     val ctx = LocalContext.current
     var screen by rememberSaveable { mutableStateOf(if(openUpdates>0)1 else 0) }
     LaunchedEffect(openUpdates) { if(openUpdates>0) screen=1 }
+    LaunchedEffect(openAi) { if(openAi>0) screen=18 }
+    LaunchedEffect(incomingAssignment) { if(incomingAssignment!=null) screen=16 }
+    var examActive by rememberSaveable { mutableStateOf(false) }
+    var dictRequested by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(screen) {
+        if(screen == 4 || screen == 18 || screen == 2 || screen in 7..15) dictRequested = true
+    }
     var ready by remember { mutableStateOf(Dict.ready) }
     var prog by remember { mutableStateOf(0) }
     var err by remember { mutableStateOf("") }
     var upd by remember { mutableStateOf<UpdateInfo?>(null) }
     var retryDict by remember { mutableStateOf(0) }
     val holder = rememberSaveableStateHolder()
-    LaunchedEffect(retryDict) {
+    LaunchedEffect(retryDict, dictRequested) {
+        if(!dictRequested)return@LaunchedEffect
         err = ""
         if (!Dict.ready) {
             val r = withContext(Dispatchers.IO) { runCatching { Dict.init(ctx.applicationContext) { prog = it } } }
@@ -114,6 +161,7 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
         ready = Dict.ready
     }
     LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { UpdateDownloads.pruneInstalled(ctx.applicationContext) }
         if (prefs.auto && prefs.repo.isNotBlank()) {
             upd = withContext(Dispatchers.IO) {
                 runCatching { Updater.check(prefs.repo, prefs.token, BuildConfig.GIT_SHA) }.getOrNull()
@@ -133,10 +181,11 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
     }
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             // Avoid hiding the active editor behind the keyboard. Every detail page has Back.
-            if (screen in tabs.map { it.first } && WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0) {
+            if (screen in tabs.map { it.first } && !(screen==16 && examActive) && WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0) {
                 NavigationBar(tonalElevation = 3.dp, containerColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.pointerInput(screen) {
                         var dx = 0f
@@ -157,13 +206,20 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            Crossfade(targetState = screen, animationSpec = tween(if (motion) 220 else 0), label="section") { route ->
+            // Animate the incoming section without composing two heavy pages together.
+            val alpha=remember { Animatable(1f) }
+            LaunchedEffect(screen,motion) {
+                if(motion) { alpha.snapTo(.86f);alpha.animateTo(1f,tween(140)) }
+                else alpha.snapTo(1f)
+            }
+            Box(Modifier.fillMaxSize().graphicsLayer { this.alpha=alpha.value }) {
+                val route=screen
                 holder.SaveableStateProvider(route) {
                     when (route) {
                         0 -> Dashboard(ready, prog, err, upd?.available == true, { screen = it }, { retryDict++ })
-                        1 -> NewSettingsScreen(prefs, upd, { upd = it }, theme, accent, motion, onTheme, onAccent, onMotion, goHome)
+                        1 -> NewSettingsScreen(prefs, upd, { upd = it }, theme, accent, motion, onTheme, onAccent, onMotion, goHome, wallpaper, fontScale, onWallpaper, onFontScale, aiBackground, onAiBackground)
                         4 -> MultitoolScreen(ready, prog, err, goHome)
-                        16 -> ExamPracticeScreen(goHome, goDrills)
+                        16 -> ExamPracticeScreen(goHome, goDrills, incomingAssignment, onAssignmentConsumed, { examActive=it }, { screen=18 })
                         17 -> ExamBuilderScreen(goHome)
                         18 -> AiChatScreen(goHome)
                         2 -> GameScreen(goDrills)

@@ -21,9 +21,12 @@ data class ExamQuestion(
     val note: String,
     val multi: Boolean = false,
     val alternatives: List<String> = emptyList(),
+    val ordered:Boolean=false,
+    val passageId:String?=null,
 ) {
-    private fun normalize(s: String) = if (multi) {
-        s.filter(Char::isDigit).toList().sorted().joinToString("")
+    private fun normalize(s: String) = if (multi || ordered) {
+        val digits=s.filter(Char::isDigit)
+        if(ordered) digits else digits.toList().sorted().joinToString("")
     } else {
         val cleaned = s.lowercase().trim()
         // Missing-letter tasks distinguish Е from Ё; the ordinary convention for whole words remains allowed.
@@ -31,8 +34,8 @@ data class ExamQuestion(
     }
     fun isCorrect(input: String): Boolean {
         if (input.isBlank()) return false
-        if (options.isNotEmpty()) return input.trim() == answer
-        if (multi && input.any { !it.isDigit() && !it.isWhitespace() && it != ',' && it != ';' }) return false
+        if (options.isNotEmpty() && !multi && !ordered) return input.trim() == answer
+        if ((multi || ordered) && input.any { !it.isDigit() && !it.isWhitespace() && it != ',' && it != ';' }) return false
         return (listOf(answer) + alternatives).any { normalize(it) == normalize(input) }
     }
     fun display(): String = prompt + if (options.isEmpty()) "" else options.mapIndexed { i, s -> "${i + 1}) $s" }.joinToString("\n", "\n\n")
@@ -392,36 +395,78 @@ object ExamBank {
         }
     }
 
-    val questions: List<ExamQuestion> get() = entries.toList()
-    fun pool(exam: ExamKind, number: Int): List<ExamQuestion> = entries.filter { it.exam == exam && it.number == number }
-    fun find(id: String): ExamQuestion? = entries.firstOrNull { it.id == id }
+    private val expanded by lazy {
+        ExamTextCorpus.all + ExamLanguageCorpus.all + ExamPunctuationCorpus.all + ExamSpeechCorpus.all + ExamGrammarCorpus.questions + ExamOgeSpellingCorpus.questions + ExamOrthographyCorpus.questions() + ExamWordCorpus.stressQuestions() + ExamWordCorpus.prefixQuestions() +
+            ExamWordCorpus.nnQuestions() +
+            ExamWordCorpus.sameLetterQuestions(11,StudyCorpus.suffixes,"суффиксах, кроме суффиксов причастий",100) +
+            ExamWordCorpus.sameLetterQuestions(12,StudyCorpus.verbs.filter{it.answer!="ё"},"личных окончаниях глаголов и суффиксах причастий",100)
+    }
+    @Volatile private var prepared:List<ExamQuestion>?=null
+    private val source=lazy {
+        prepared ?: run {
+        val added=expanded
+        val replaced=added.map{it.exam to it.number}.toSet()
+        entries.filterNot{it.exam to it.number in replaced} + added
+        }
+    }
+    @Synchronized internal fun installPrepared(items:List<ExamQuestion>):Boolean {
+        if(source.isInitialized())return false
+        require(items.isNotEmpty());prepared=items;return true
+    }
+    val questions: List<ExamQuestion> get() = source.value
+    private val byNumber by lazy { questions.groupBy{it.exam to it.number} }
+    private val byId by lazy { (entries+questions).associateBy{it.id} }
+    fun pool(exam: ExamKind, number: Int): List<ExamQuestion> = byNumber[exam to number].orEmpty()
+    fun find(id: String): ExamQuestion? = byId[id] ?: StudyCorpus.find(id)
+    fun studyTopics(query:String=""):List<StudyTopic> = StudyCorpus.topics(query)
+    fun studyPool(topicId:String,exam:ExamKind=ExamKind.EGE):List<ExamQuestion> = StudyCorpus.pool(topicId,exam)
+    fun studyPractice(topicId:String,count:Int,seen:Set<String>,random:Random=Random.Default,exam:ExamKind=ExamKind.EGE):List<ExamQuestion> = StudyCorpus.practice(topicId,exam,count,seen,random)
+    fun isFullTest(exam:ExamKind,questions:List<ExamQuestion>):Boolean {
+        if(questions.map{it.number}.sorted()!=topics(exam).map{it.number} || questions.any{it.exam!=exam})return false
+        return ExamTextCorpus.groups(exam).all{choices->
+            val numbers=choices.first().map{it.number}.toSet()
+            val block=questions.filter{it.number in numbers}
+            block.map{it.passageId}.distinct().size==1 && block.firstOrNull()?.passageId!=null
+        }
+    }
+    fun writingTasks(exam:ExamKind,questions:List<ExamQuestion>):List<ExamWritingTask> =
+        if(isFullTest(exam,questions)) ExamTextCorpus.writing(exam,questions) else emptyList()
     fun title(exam: ExamKind, number: Int): String = topics(exam).firstOrNull { it.number == number }?.title ?: "Задание $number"
     fun practice(exam: ExamKind, number: Int?, count: Int, seen: Set<String>, random: Random = Random.Default): List<ExamQuestion> {
-        val pools = if (number == null) topics(exam).map { pool(exam, it.number) } else listOf(pool(exam, number))
-        return pools.flatMap { p ->
-            val fresh = p.filterNot { it.id in seen }
-            val selected = if (fresh.isNotEmpty()) fresh else p
-            selected.shuffled(random).take(if (number == null) 1 else count.coerceAtLeast(1))
+        fun choose(p:List<ExamQuestion>):List<ExamQuestion>{
+            val fresh=p.filterNot{it.id in seen}
+            return (if(fresh.isNotEmpty())fresh else p).shuffled(random).take(if(number==null)1 else count.coerceAtLeast(1))
         }
+        if(number!=null)return choose(pool(exam,number))
+        val linked=ExamTextCorpus.groups(exam).flatMap{alternatives->alternatives.shuffled(random).minBy{group->group.count{it.id in seen}}}
+        val used=linked.map{it.number}.toSet()
+        return (linked+topics(exam).filterNot{it.number in used}.flatMap{choose(pool(exam,it.number))}).sortedBy{it.number}
     }
     fun variants(exam: ExamKind, counts: Map<Int, Int>, variantCount: Int, random: Random = Random.Default): List<List<ExamQuestion>> {
         require(variantCount in 1..30 && counts.values.sum() in 1..120)
-        val pools = counts.toSortedMap().map { (number, count) ->
-            val available = pool(exam, number)
-            require(count in 1..available.size)
-            TrainingBank.groups(available, variantCount, count, random)
+        counts.forEach{(n,c)->require(c in 1..pool(exam,n).size)}
+        val remaining=counts.toMutableMap()
+        val linked=List(variantCount){mutableListOf<ExamQuestion>()}
+        ExamTextCorpus.groups(exam).forEach{alternatives->
+            val nums=alternatives.first().map{it.number}.filter{remaining[it]==1}
+            if(nums.size>=2){
+                TrainingBank.groups(alternatives,variantCount,1,random).forEachIndexed{i,v->linked[i]+=v.first().filter{it.number in nums}}
+                nums.forEach{remaining.remove(it)}
+            }
         }
-        return List(variantCount) { index -> pools.flatMap { it[index] } }
+        val pools=remaining.toSortedMap().map{(n,c)->TrainingBank.groups(pool(exam,n),variantCount,c,random)}
+        return List(variantCount){i->(linked[i]+pools.flatMap{it[i]}).sortedBy{it.number}}
     }
     fun worksheet(exam: ExamKind, variant: List<ExamQuestion>, title: String, includeNotes: Boolean = false): Pair<String, String> {
         val paper = buildString {
             appendLine("$title • ${exam.label} • Русский язык")
-            appendLine("Авторский тренировочный вариант")
+            appendLine(if(isFullTest(exam,variant)) "Авторский вариант по структуре экзамена" else "Авторская тематическая работа")
             appendLine()
             variant.forEachIndexed { index, q ->
                 appendLine("${index + 1}. [№ ${q.number}] ${q.display()}")
                 appendLine("\nОтвет: _____________________\n")
             }
+            writingTasks(exam,variant).forEach { w->appendLine("№${w.number}. ${w.title}");appendLine(w.prompt);if(w.number!=1)w.sourceText?.let{appendLine(it)};appendLine() }
         }.trim()
         val key = buildString {
             appendLine("Ключи: $title • ${exam.label}")
@@ -429,6 +474,7 @@ object ExamBank {
                 appendLine("${index + 1}. ${q.answer}" + if (q.alternatives.isEmpty()) "" else " (также: ${q.alternatives.joinToString(" / ")})")
                 if (includeNotes) appendLine(q.explanation())
             }
+            writingTasks(exam,variant).forEach{w->appendLine("№${w.number}. Проверяется учителем.");if(w.number==1)w.sourceText?.let{appendLine(it)}}
         }.trim()
         return paper to key
     }

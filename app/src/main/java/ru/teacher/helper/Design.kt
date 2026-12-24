@@ -1,6 +1,7 @@
 package ru.teacher.helper
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -9,7 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +20,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
@@ -32,29 +42,81 @@ private val Lavender = Color(0xFF6457C2)
 private val Teal = Color(0xFF187E79)
 private val Berry = Color(0xFFAE4B79)
 private val Amber = Color(0xFFA96121)
-internal val accents = listOf("indigo" to Lavender, "teal" to Teal, "berry" to Berry)
+internal val accents = listOf(
+    "indigo" to Lavender, "teal" to Teal, "berry" to Berry,
+    "blue" to Color(0xFF3B6599), "olive" to Color(0xFF667236),
+    "rose" to Color(0xFFA34B4C), "amber" to Color(0xFF92591E), "slate" to Color(0xFF495D71),
+)
+internal fun accentName(key:String)=when(key){
+    "teal"->"Мята";"berry"->"Ягодный";"blue"->"Небо";"olive"->"Оливковый"
+    "rose"->"Роза";"amber"->"Песочный";"slate"->"Графит";else->"Индиго"
+}
+
+internal data class WallpaperPalette(val id:String,val name:String,val light:Color,val dark:Color)
+internal val wallpapers=listOf(
+    WallpaperPalette("plain","Спокойный",Color(0xFFF7F7FC),Color(0xFF10121B)),
+    WallpaperPalette("paper","Бумага",Color(0xFFFAF5EB),Color(0xFF211E19)),
+    WallpaperPalette("grove","Лес",Color(0xFFEAF2EB),Color(0xFF16221B)),
+    WallpaperPalette("sea","Море",Color(0xFFE8F2F6),Color(0xFF14232D)),
+    WallpaperPalette("mist","Туман",Color(0xFFF1F2F3),Color(0xFF1F252B)),
+    WallpaperPalette("lavender","Лаванда",Color(0xFFF1EDF7),Color(0xFF201D2A)),
+    WallpaperPalette("peach","Персик",Color(0xFFF9EDE7),Color(0xFF2A201D)),
+    WallpaperPalette("night","Ночной город",Color(0xFFE9EDF3),Color(0xFF141B2A)),
+)
 
 @Composable
-fun TeacherTheme(dark: Boolean, accent: String, content: @Composable () -> Unit) {
+fun TeacherTheme(dark: Boolean, accent: String, wallpaper: String = "plain", fontScale:Float=1f, content: @Composable () -> Unit) {
     val chosen = accents.firstOrNull { it.first == accent }?.second ?: Lavender
-    val darkPrimary = when (accent) { "teal" -> Color(0xFF79D8D0); "berry" -> Color(0xFFFFB2D3); else -> Color(0xFFC9C0FF) }
-    val primaryContainer = when (accent) { "teal" -> Color(0xFFD8F4EF); "berry" -> Color(0xFFFFE1ED); else -> Color(0xFFE9E4FF) }
+    val darkPrimary = lerp(chosen,Color.White,.57f)
+    val primaryContainer=lerp(chosen,Color.White,.84f)
+    val bg=wallpapers.firstOrNull{it.id==wallpaper}?.let{ if(dark)it.dark else it.light } ?: if(dark)Color(0xFF10121B) else Color(0xFFF7F7FC)
+    val surface=if(dark)lerp(bg,Color.White,.055f) else lerp(bg,Color.White,.82f)
+    val surfaceVariant=if(dark)lerp(bg,Color.White,.115f) else lerp(bg,Color(0xFFB5B5C4),.15f)
     val colors = if (dark) darkColorScheme(
-        primary=darkPrimary, onPrimary=Color(0xFF201B38), primaryContainer=when(accent) { "teal" -> Color(0xFF234441); "berry" -> Color(0xFF512C43); else -> Color(0xFF403566) },
-        onPrimaryContainer=darkPrimary, secondary=Color(0xFFA7DAD1), secondaryContainer=Color(0xFF253F40),
-        background=Color(0xFF10121B), onBackground=Color(0xFFF0EFF8), surface=Color(0xFF191C28), onSurface=Color(0xFFF0EFF8),
-        surfaceVariant=Color(0xFF272B3D), onSurfaceVariant=Color(0xFFB9BCD0), outline=Color(0xFF74788F),
-        outlineVariant=Color(0xFF33384A), tertiary=Color(0xFFFFC48D), error=Color(0xFFFFB4AB)
+        primary=darkPrimary, onPrimary=Color(0xFF14161B), primaryContainer=lerp(bg,darkPrimary,.23f),
+        onPrimaryContainer=darkPrimary, secondary=Color(0xFFA7DAD1), secondaryContainer=lerp(bg,Color(0xFFA7DAD1),.18f),
+        background=bg, onBackground=Color(0xFFF0EFF8), surface=surface, onSurface=Color(0xFFF0EFF8),
+        surfaceVariant=surfaceVariant, onSurfaceVariant=Color(0xFFBFC2D1), outline=Color(0xFF8A8D9F),
+        outlineVariant=lerp(bg,Color.White,.16f), tertiary=Color(0xFFFFC48D), error=Color(0xFFFFB4AB)
     ) else lightColorScheme(
         primary=chosen, onPrimary=Color.White, primaryContainer=primaryContainer, onPrimaryContainer=Ink,
         secondary=Teal, secondaryContainer=Color(0xFFD8F2ED), onSecondaryContainer=Color(0xFF123D39),
-        background=Color(0xFFF7F7FC), onBackground=Ink, surface=Color.White, onSurface=Ink,
-        surfaceVariant=Color(0xFFF0F0F7), onSurfaceVariant=Color(0xFF575D73), outline=Color(0xFF85899D),
-        outlineVariant=Color(0xFFDFE1EB), tertiary=Amber, tertiaryContainer=Color(0xFFFFE9CF), error=Color(0xFFBA384B)
+        background=bg, onBackground=Ink, surface=surface, onSurface=Ink,
+        surfaceVariant=surfaceVariant, onSurfaceVariant=Color(0xFF575D73), outline=Color(0xFF85899D),
+        outlineVariant=lerp(bg,Color(0xFF8D92A1),.22f), tertiary=Amber, tertiaryContainer=Color(0xFFFFE9CF), error=Color(0xFFBA384B)
     )
-    MaterialTheme(colorScheme=colors, shapes=Shapes(
-        small=RoundedCornerShape(12.dp), medium=RoundedCornerShape(18.dp), large=RoundedCornerShape(24.dp), extraLarge=RoundedCornerShape(30.dp)
-    ), content=content)
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * saneFontScale(fontScale))) {
+        MaterialTheme(colorScheme=colors, shapes=Shapes(
+            small=RoundedCornerShape(12.dp), medium=RoundedCornerShape(16.dp), large=RoundedCornerShape(20.dp), extraLarge=RoundedCornerShape(24.dp)
+        )) {
+            Wallpaper(wallpaper,dark,content)
+        }
+    }
+}
+
+@Composable
+private fun Wallpaper(id:String,dark:Boolean,content:@Composable ()->Unit){
+    val ctx=LocalContext.current
+    val bg=MaterialTheme.colorScheme.background
+    val bitmap by produceState<ImageBitmap?>(null,id){
+        value=null
+        if(id.startsWith("photo:")) value=withContext(Dispatchers.IO){
+            runCatching { PersonalWallpaper.load(ctx)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    Box(Modifier.fillMaxSize().background(bg)){
+        val img=bitmap
+        if(img!=null){
+            Image(img,contentDescription=null,modifier=Modifier.matchParentSize(),contentScale=ContentScale.Crop)
+            Box(Modifier.matchParentSize().background(bg.copy(alpha=if(dark).78f else .88f)))
+        } else if(id!="plain"){
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+                lerp(bg,if(dark)Color.Black else Color.White,.25f),bg,lerp(bg,if(dark)Color.White else Color.Black,.04f)
+            ))))
+        }
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground,content=content)
+    }
 }
 
 /** A single consistent hand-drawn vector icon set, never platform emoji. */
@@ -99,19 +161,19 @@ fun Dashboard(ready: Boolean, progress: Int, error: String, update: Boolean, ope
             }
             FilledTonalIconButton(onClick={open(1)}, modifier=Modifier.semantics { contentDescription="Настройки" }) { TeacherIcon(1) }
         }
-        Surface(shape=RoundedCornerShape(26.dp), color=Color(0xFF302B65), modifier=Modifier.fillMaxWidth()) {
-            Row(Modifier.background(Brush.horizontalGradient(listOf(Color(0xFF302B65),Color(0xFF6754B6)))).padding(21.dp), verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        Surface(shape=RoundedCornerShape(20.dp), color=colors.primaryContainer, modifier=Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(18.dp), verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Text("Учёба в твоём ритме", fontSize=24.sp, lineHeight=29.sp, fontWeight=FontWeight.Bold, color=Color.White)
-                    Text("Сфотографируй задание, проверь себя или составь свой вариант.", fontSize=13.sp, lineHeight=18.sp, color=Color(0xFFE7E0FF))
-                    Surface(color=Color.White.copy(alpha=.15f), shape=RoundedCornerShape(20.dp)) {
-                        Text(if(ready) "●  Словари готовы" else "Подготовка словарей…", Modifier.padding(horizontal=10.dp, vertical=5.dp), color=Color.White, fontSize=11.sp)
+                    Text("Учёба в твоём ритме", fontSize=22.sp, lineHeight=27.sp, fontWeight=FontWeight.Bold, color=colors.onPrimaryContainer)
+                    Text("Сфотографируй задание, проверь себя или составь свой вариант.", fontSize=13.sp, lineHeight=18.sp, color=colors.onPrimaryContainer)
+                    Surface(color=colors.surface.copy(alpha=.72f), shape=RoundedCornerShape(16.dp)) {
+                        Text(if(ready) "Словари готовы" else if(progress>0) "Подготовка словарей…" else "Словари доступны в мультитуле", Modifier.padding(horizontal=10.dp, vertical=5.dp), color=colors.onSurface, fontSize=11.sp)
                     }
                 }
-                Box(Modifier.size(66.dp).background(Color.White.copy(alpha=.12f), RoundedCornerShape(22.dp)), contentAlignment=Alignment.Center) { TeacherIcon(4, Modifier.size(37.dp), tint=Color.White) }
+                Box(Modifier.size(58.dp).background(colors.surface.copy(alpha=.7f), RoundedCornerShape(18.dp)), contentAlignment=Alignment.Center) { TeacherIcon(4, Modifier.size(30.dp), tint=colors.primary) }
             }
         }
-        if(!ready && error.isBlank()) LinearProgressIndicator(progress={progress.coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth().height(5.dp).clip(CircleShape))
+        if(!ready && progress>0 && error.isBlank()) LinearProgressIndicator(progress={progress.coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth().height(5.dp).clip(CircleShape))
         if(error.isNotBlank()) Card(colors=CardDefaults.cardColors(containerColor=colors.errorContainer)) {
             Column(Modifier.padding(12.dp)) { Text("Словари не загрузились: $error", color=colors.onErrorContainer); TextButton(onClick=retry){Text("Повторить")} }
         }

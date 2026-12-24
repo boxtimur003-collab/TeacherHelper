@@ -26,6 +26,13 @@ if((NOT ANDROID OR ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86
         set(GGML_BMI2 OFF CACHE BOOL "" FORCE)
     endif()
     add_subdirectory("${LLAMA_SOURCE}" llama-build)
+    # The QA build is debuggable, not intended to run unoptimized neural kernels.
+    # Match production inference performance without forcing unsupported CPU instructions.
+    foreach(engine_target ggml-base ggml ggml-cpu llama)
+        if(TARGET ${engine_target})
+            target_compile_options(${engine_target} PRIVATE -O3)
+        endif()
+    endforeach()
     add_library(teacher_ai SHARED local_ai.cpp)
     target_compile_features(teacher_ai PRIVATE cxx_std_17)
     target_compile_options(teacher_ai PRIVATE -O3)

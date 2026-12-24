@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,72 +31,45 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.UUID
-
-private data class AiTurn(
-    val id: String, val question: String, val answer: String? = null,
-    val label: String = "", val error: Boolean = false,
-)
-
-private data class AiConversation(val id: String, val title: String, val turns: List<AiTurn>, val updated: Long)
-
-/** Kept entirely separate from the old multitool chat file; no migration of captured text. */
-private class AiHistory(context: Context) {
-    private val prefs = context.getSharedPreferences("offline_ai_conversations", Context.MODE_PRIVATE)
-
-    fun load(): List<AiConversation> = runCatching {
-        val array = JSONArray(prefs.getString("chat_list_v1", "[]"))
-        List(array.length()) { i ->
-            val chat = array.getJSONObject(i)
-            val turns = chat.getJSONArray("turns")
-            AiConversation(
-                chat.getString("id"), chat.getString("title"), List(turns.length()) { j ->
-                    val turn = turns.getJSONObject(j)
-                    val answer = if (turn.isNull("answer")) null else turn.getString("answer")
-                    AiTurn(turn.getString("id"), turn.getString("question"),
-                        answer ?: "Ответ не был завершён. Задайте вопрос ещё раз.",
-                        turn.optString("label"), turn.optBoolean("error") || answer == null)
-                }, chat.optLong("updated")
-            )
-        }.sortedByDescending { it.updated }
-    }.getOrDefault(emptyList())
-
-    fun store(chats: List<AiConversation>) {
-        val array = JSONArray()
-        chats.sortedByDescending { it.updated }.forEach { chat ->
-            val turns = JSONArray()
-            chat.turns.forEach { t ->
-                turns.put(JSONObject().put("id", t.id).put("question", t.question)
-                    .put("answer", t.answer ?: JSONObject.NULL).put("label", t.label).put("error", t.error))
-            }
-            array.put(JSONObject().put("id", chat.id).put("title", chat.title).put("updated", chat.updated).put("turns", turns))
-        }
-        // apply updates the in-process snapshot immediately and serializes writes to disk.
-        prefs.edit().putString("chat_list_v1", array.toString()).apply()
-    }
-}
+import android.Manifest
+import android.os.Build
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiChatScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val storage = remember { AiHistory(context.applicationContext) }
+    val controller=AiChatController
+    val snapshot by controller.state.collectAsState()
+    LaunchedEffect(Unit){controller.initialize(context.applicationContext)}
+    val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){}
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
+    // Keep the composer available above the IME, including short/landscape windows.
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val motion = remember { Prefs(context).motion }
-    var chats by remember { mutableStateOf(storage.load()) }
-    var chatId by rememberSaveable { mutableStateOf(chats.firstOrNull()?.id) }
+    val chats=snapshot.chats
+    var chatId by rememberSaveable { mutableStateOf<String?>(null) }
+    var initialized by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(snapshot.loaded,snapshot.openRevision){
+        if(snapshot.openRevision>0&&snapshot.requestedChat!=null){chatId=snapshot.requestedChat;initialized=true;controller.consumeOpenRequest()}
+        else if(snapshot.loaded&&!initialized){chatId=chats.firstOrNull()?.id;initialized=true}
+    }
     var draft by rememberSaveable { mutableStateOf("") }
     var historyOpen by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf<AiConversation?>(null) }
     var voiceNotice by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    var running by remember { mutableStateOf<LocalAi.Request?>(null) }
-    var status by remember { mutableStateOf("") }
+    var essayDialog by rememberSaveable{mutableStateOf(false)}
+    var essaySource by rememberSaveable{mutableStateOf("")}
+    var essayProblem by rememberSaveable{mutableStateOf("")}
+    var essayText by rememberSaveable{mutableStateOf("")}
+    var essayCheck by rememberSaveable{mutableStateOf(true)}
+    val running=snapshot.operation
+    val status=snapshot.status
     val current = chats.firstOrNull { it.id == chatId }
     val turns = current?.turns.orEmpty()
     val busy = running != null
@@ -110,72 +84,33 @@ fun AiChatScreen(onBack: () -> Unit) {
         }
     }
 
-    fun save(items: List<AiConversation>) {
-        chats = items.sortedByDescending { it.updated }
-        storage.store(chats)
-    }
-
-    fun update(chat: AiConversation) {
-        save(chats.filterNot { it.id == chat.id } + chat)
-    }
-
     fun newChat() {
-        chatId = null
-        draft = ""
-        notice = ""
-        historyOpen = false
+        chatId=null;draft="";notice="";controller.clearNotice();historyOpen=false
     }
-
-    fun stop() {
-        running?.cancel()
-        if (running != null) status = "Останавливаю…"
-    }
-
-    fun send(text: String = draft) {
-        val question = text.trim().take(4500)
-        if (question.isEmpty() || running != null) return
-        val now = System.currentTimeMillis()
-        val base = current ?: AiConversation(UUID.randomUUID().toString(),
-            question.lineSequence().first().take(42), emptyList(), now)
-        val history = base.turns.filter { it.answer != null && !it.error }.flatMap {
-            listOf(LocalAi.Message("user", it.question), LocalAi.Message("assistant", it.answer.orEmpty()))
-        }
-        val turn = AiTurn(UUID.randomUUID().toString(), question)
-        val request = LocalAi.request()
-        chatId = base.id
-        update(base.copy(turns = base.turns + turn, updated = now))
-        draft = ""
-        notice = ""
-        focus.clearFocus()
-        running = request
-        status = "Готовлю ответ…"
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                try {
-                    Agent.chat(context.applicationContext, question, history, request) { progress ->
-                        scope.launch { if (running === request && !request.cancelled) status = progress }
-                    }
-                } catch (_: Exception) {
-                    Agent.ChatReply("Не удалось обработать вопрос. Попробуйте ещё раз.", false, true)
-                }
-            }
-            val conversation = chats.firstOrNull { it.id == base.id }
-            if (conversation != null) {
-                val completed = if (request.cancelled) turn.copy(answer = "Остановлено", error = true)
-                    else turn.copy(answer = result.text, label = result.label, error = result.error)
-                update(conversation.copy(turns = conversation.turns.map { if (it.id == turn.id) completed else it },
-                    updated = System.currentTimeMillis()))
-            }
-            if (running === request) {
-                running = null
-                status = ""
-            }
+    fun stop(){controller.cancel()}
+    fun askNotificationPermission(){
+        if(Prefs(context).aiBackground && Build.VERSION.SDK_INT>=33 &&
+            ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-
-    // Cancellation also works when navigation tabs, Android back, or rotation dispose this screen.
-    val latestRequest by rememberUpdatedState(running)
-    DisposableEffect(Unit) { onDispose { latestRequest?.cancel() } }
+    LaunchedEffect(snapshot.operation?.id){
+        if(snapshot.operation?.background==true)askNotificationPermission()
+    }
+    fun send(text:String=draft){
+        val question=text.trim().take(4500)
+        if(question.isEmpty()||busy)return
+        val id=controller.submit(context,chatId,question,Prefs(context).aiBackground)?:return
+        chatId=id;draft="";notice="";focus.clearFocus()
+    }
+    fun sendEssay(){
+        val request=AiEssay.Request(essaySource.trim(),essayProblem.trim(),if(essayCheck)essayText.trim() else null)
+        if(!request.valid()){notice="Заполните исходный текст, проблему и сочинение; общий объём до 6000 символов.";return}
+        val id=controller.requestEssay(context,request.source,request.problem,request.essay,Prefs(context).aiBackground)?:return
+        chatId=id;essayDialog=false;notice="";focus.clearFocus()
+    }
+    val op by rememberUpdatedState(snapshot.operation)
+    DisposableEffect(Unit){onDispose{if((context as? Activity)?.isChangingConfigurations!=true)op?.takeIf{!it.background&&!it.installing}?.let{controller.cancel(it.id)}}}
     BackHandler(enabled = historyOpen) { historyOpen = false }
 
     LaunchedEffect(chatId, turns.size, turns.lastOrNull()?.answer) {
@@ -189,7 +124,7 @@ fun AiChatScreen(onBack: () -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = { stop(); onBack() }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+            TextButton(onClick = { if(running?.let{!it.background&&!it.installing}==true)stop(); onBack() }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                 Text("‹ Назад")
             }
             Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
@@ -204,17 +139,33 @@ fun AiChatScreen(onBack: () -> Unit) {
                 Text("+", style = MaterialTheme.typography.titleLarge)
             }
         }
+        if (!keyboardVisible) {
         Surface(color = colors.secondaryContainer, shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text("На устройстве · без сети", style = MaterialTheme.typography.labelLarge,
+                Text(when(snapshot.modelState){
+                    LocalAi.ModelState.READY->"На устройстве · без сети"
+                    LocalAi.ModelState.BUNDLED->"Локальный ИИ · модель в сборке"
+                    LocalAi.ModelState.DOWNLOAD_REQUIRED->"Локальный ИИ · модель не установлена"
+                    LocalAi.ModelState.UNSUPPORTED->"Локальная модель недоступна на устройстве"
+                    null->"Проверяю локальную модель…"
+                }, style = MaterialTheme.typography.labelLarge,
                     color = colors.onSecondaryContainer, fontWeight = FontWeight.SemiBold)
                 Text(LocalAi.MODEL_NAME, style = MaterialTheme.typography.bodySmall, color = colors.onSecondaryContainer)
+                if(snapshot.modelState==LocalAi.ModelState.DOWNLOAD_REQUIRED){
+                    Text("Банк заданий работает и без модели.",style=MaterialTheme.typography.bodySmall,color=colors.onSecondaryContainer)
+                    FilledTonalButton(onClick={controller.install(context)},enabled=!busy&&snapshot.loaded,modifier=Modifier.fillMaxWidth()){Text("Установить модель · 1,12 ГБ")}
+                }
             }
         }
 
+        FilledTonalButton(onClick={essayDialog=true},enabled=!busy&&snapshot.loaded,
+            modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp).heightIn(min=44.dp)){
+            Text("Сочинение №27 · образец / проверка")
+        }
+        }
         if (turns.isEmpty()) {
-            FilledTonalButton(
+            if (!keyboardVisible) FilledTonalButton(
                 onClick = { draft = "Составь 5 заданий по запятым с ключом ответов." },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp)
             ) { Text("Составить тест", fontWeight = FontWeight.SemiBold) }
@@ -269,11 +220,14 @@ fun AiChatScreen(onBack: () -> Unit) {
                                     val answerColor = if (turn.error) colors.onErrorContainer else colors.onSurfaceVariant
                                     Text(turn.label.ifBlank { if (turn.error) "Статус" else "Помощник" },
                                         style = MaterialTheme.typography.labelLarge, color = answerColor, fontWeight = FontWeight.SemiBold)
-                                    SelectionContainer { Text(turn.answer, style = MaterialTheme.typography.bodyLarge,
+                                    var expanded by rememberSaveable(turn.id){mutableStateOf(false)}
+                                    val shown=if(turn.answer.length>2600&&!expanded) turn.answer.take(2600)+"\n…" else turn.answer
+                                    SelectionContainer { Text(shown, style = MaterialTheme.typography.bodyMedium,
                                         color = if (turn.error) colors.onErrorContainer else colors.onSurface) }
+                                    if(turn.answer.length>2600)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Свернуть" else "Открыть всю сборку")}
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TextButton(onClick = { clipboard.setText(AnnotatedString(turn.answer)) }) { Text("Копировать") }
-                                        if (turn.error) TextButton(onClick = { draft = turn.question }, enabled = !busy) { Text("Повторить") }
+                                        if (turn.error && !turn.question.startsWith("Проверка сочинения")&&!turn.question.startsWith("Образец сочинения")) TextButton(onClick = { draft = turn.question.take(4500) }, enabled = !busy) { Text("Повторить") }
                                     }
                                 }
                             }
@@ -295,7 +249,7 @@ fun AiChatScreen(onBack: () -> Unit) {
                 (if (motion) Modifier.animateContentSize() else Modifier).fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall,
+                if (notice.isNotBlank()||snapshot.notice.isNotBlank()) Text(notice.ifBlank{snapshot.notice}, style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
                 OutlinedTextField(
                     value = draft, onValueChange = { draft = it.take(4500) },
@@ -308,7 +262,7 @@ fun AiChatScreen(onBack: () -> Unit) {
                     TextButton(onClick = { voiceNotice = true }, enabled = !busy) { Text("Голос") }
                     Text("${draft.length}/4500", style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Button(onClick = { send() }, enabled = draft.isNotBlank() && !busy) { Text("Отправить") }
+                    Button(onClick = { send() }, enabled = draft.isNotBlank() && !busy && snapshot.loaded) { Text("Отправить") }
                 }
             }
         }
@@ -347,11 +301,38 @@ fun AiChatScreen(onBack: () -> Unit) {
         AlertDialog(onDismissRequest = { delete = null }, title = { Text("Удалить этот диалог?") },
             text = { Text("Локальная история «${chat.title}» будет удалена с устройства.") },
             confirmButton = { TextButton(onClick = {
-                save(chats.filterNot { it.id == chat.id })
+                controller.deleteChat(chat.id)
                 if (chatId == chat.id) newChat()
                 delete = null
             }) { Text("Удалить", color = colors.error) } },
             dismissButton = { TextButton(onClick = { delete = null }) { Text("Отмена") } })
+    }
+    if(essayDialog) ModalBottomSheet(onDismissRequest={essayDialog=false}){
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max=640.dp),contentPadding=PaddingValues(16.dp),
+            verticalArrangement=Arrangement.spacedBy(8.dp)){
+            item {
+                Text("Сочинение ЕГЭ №27",style=MaterialTheme.typography.titleLarge)
+                Text("Введите реальный исходный текст. ИИ даёт учебный образец или замечания по К1–К10. Это не официальный балл.",style=MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    FilterChip(selected=!essayCheck,onClick={essayCheck=false},label={Text("Образец")})
+                    FilterChip(selected=essayCheck,onClick={essayCheck=true},label={Text("Проверка")})
+                }
+            }
+            item {
+                OutlinedTextField(essayProblem,{essayProblem=it.take(500)},label={Text("Проблема из задания")},modifier=Modifier.fillMaxWidth(),maxLines=3)
+                OutlinedTextField(essaySource,{essaySource=it.take(5000)},label={Text("Исходный текст")},modifier=Modifier.fillMaxWidth(),minLines=4,maxLines=8)
+                if(essayCheck){
+                    OutlinedTextField(essayText,{essayText=it.take(3500)},label={Text("Ваше сочинение")},modifier=Modifier.fillMaxWidth(),minLines=4,maxLines=8)
+                    Text("Примерное количество слов: ${AiEssay.wordCount(essayText,essayProblem)} (минимум 150)",style=MaterialTheme.typography.bodySmall)
+                }
+                val input=AiEssay.Request(essaySource,essayProblem,if(essayCheck)essayText else null)
+                if(!input.valid())Text("Заполните поля, общий объём до 6000 символов.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                Button(onClick={sendEssay()},enabled=input.valid()&&!busy&&snapshot.loaded,modifier=Modifier.fillMaxWidth()){
+                    Text(if(essayCheck)"Проверить сочинение" else "Создать учебный образец")
+                }
+                TextButton(onClick={essayDialog=false},modifier=Modifier.fillMaxWidth()){Text("Закрыть")}
+            }
+        }
     }
     if (voiceNotice) AlertDialog(
         onDismissRequest = { voiceNotice = false }, title = { Text("Голосовой ввод") },

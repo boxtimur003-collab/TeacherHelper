@@ -129,35 +129,46 @@ object Dict {
     private val SIZES = mapOf("words.txt" to 36705857L, "stress.txt" to 12463864L, "freq.txt" to 6724397L, "morph.txt" to 11301240L)
 
     /** Словари лежат в APK без сжатия и читаются прямо оттуда: копировать ничего не нужно. */
-    fun init(ctx: Context, onProgress: (Int) -> Unit = {}) {
+    @Synchronized fun init(ctx: Context, onProgress: (Int) -> Unit = {}) {
         if (ready) return
-        // удаляем копии словарей от прошлых версий приложения
-        ctx.filesDir.listFiles()?.filter { it.name.startsWith("d1_") || it.name.endsWith(".tmp") }?.forEach { it.delete() }
+        // Only exact dictionary migration files may be removed; other temporary user files are not ours.
+        onProgress(1)
         var copied = 0L
         val total = SIZES.values.sum()
         fun map(name: String): MappedByteBuffer {
             try {
                 ctx.assets.openFd(name).use { fd ->
-                    return FileInputStream(fd.fileDescriptor).channel.map(
+                    val mapped=FileInputStream(fd.fileDescriptor).channel.map(
                         FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength,
                     )
+                    File(ctx.filesDir,"d1_$name").delete()
+                    File(ctx.filesDir,"d2_$name").delete()
+                    File(ctx.filesDir,"d2_$name.partial").delete()
+                    return mapped
                 }
             } catch (e: FileNotFoundException) {
                 // запасной путь: файл в APK сжат, тогда один раз копируем во внутреннюю память
                 val out = File(ctx.filesDir, "d2_$name")
                 if (!out.exists() || out.length() != SIZES[name]) {
-                    ctx.assets.open(name).use { i ->
-                        out.outputStream().use { o ->
-                            val b = ByteArray(65536)
-                            while (true) {
-                                val n = i.read(b)
-                                if (n <= 0) break
-                                o.write(b, 0, n)
-                                copied += n
-                                onProgress((copied * 100 / total).toInt().coerceIn(0, 99))
+                    val tmp=File(ctx.filesDir,"d2_$name.partial")
+                    try {
+                        ctx.assets.open(name).use { i ->
+                            tmp.outputStream().use { o ->
+                                val b = ByteArray(65536)
+                                while (true) {
+                                    val n = i.read(b)
+                                    if (n < 0) break
+                                    if (n == 0) continue
+                                    o.write(b, 0, n)
+                                    copied += n
+                                    onProgress((copied * 100 / total).toInt().coerceIn(1, 99))
+                                }
+                                o.fd.sync()
                             }
                         }
-                    }
+                        check(tmp.length()==SIZES[name]){"Неполный словарь $name"}
+                        check(tmp.renameTo(out)){"Не удалось сохранить словарь $name"}
+                    } finally {tmp.delete()}
                 }
                 return RandomAccessFile(out, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
             }
@@ -168,11 +179,13 @@ object Dict {
         onProgress(85)
         freqs = SortedFile(map("freq.txt"))
         morph = SortedFile(map("morph.txt"))
-        onProgress(100)
         ready = true
+        onProgress(100)
     }
 
+    fun exactKnown(word:String):Boolean=ready&&words.contains(word.lowercase(RU))
     fun known(word: String): Boolean {
+        if(!ready)return false
         val l = word.lowercase(RU)
         if (words.contains(l)) return true
         if ('-' in l) return l.split('-').all { it.isEmpty() || words.contains(it) }
@@ -180,14 +193,20 @@ object Dict {
     }
 
     /** Варианты исправления слова: похожие слова с учётом типичных ошибок, а также слитное написание двух слов. */
+    private val suggestionCache=BoundedLookupCache<Pair<String,Int>,List<String>>(256)
+    private val patternCache=BoundedLookupCache<Pair<String,Int>,List<String>>(256)
     fun suggest(word: String, max: Int = 6): List<String> {
+        if(!ready || word.length !in 2..64 || max<=0)return emptyList()
         val l = word.lowercase(RU)
-        if ('-' !in l) return Suggester.suggest(words, stress, l, max)
-        val parts = l.split('-')
-        val bad = parts.indexOfFirst { it.isNotEmpty() && !words.contains(it) }
-        if (bad < 0) return emptyList()
-        return Suggester.suggest(words, stress, parts[bad], max).filter { ' ' !in it }
-            .map { s -> parts.mapIndexed { i, p -> if (i == bad) s else p }.joinToString("-") }
+        return suggestionCache.getOrCompute(l to max.coerceAtMost(64)){
+            if ('-' !in l) Suggester.suggest(words, stress, l, max.coerceAtMost(64))
+            else {
+                val parts=l.split('-')
+                val bad=parts.indexOfFirst{it.isNotEmpty()&&!words.contains(it)}
+                if(bad<0) emptyList() else Suggester.suggest(words,stress,parts[bad],max.coerceAtMost(64)).filter{' ' !in it}
+                    .map{s->parts.mapIndexed{i,p->if(i==bad)s else p}.joinToString("-")}
+            }
+        }
     }
 
     /** Как часто слово встречается в русских текстах (0 — нет в частотном словаре). */
@@ -203,18 +222,23 @@ object Dict {
     /** Есть ли в словаре хоть одно слово, начинающееся с prefix (поиск по основе слова). */
     fun hasPrefix(prefix: String): Boolean {
         val p = prefix.lowercase(RU)
-        if (p.isEmpty()) return false
+        if (!ready || p.isEmpty()) return false
         return words.lowerBound(p.toByteArray(Charsets.UTF_8)) < words.prefixEnd(p)
     }
 
     /** Слово есть в словаре ударений (обычная, не редкая лексика). */
-    fun isCommon(word: String): Boolean = stress.contains(word.lowercase(RU))
+    fun isCommon(word: String): Boolean = ready && stress.contains(word.lowercase(RU))
 
     /** Подбор слов по шаблону: '?' — одна пропущенная буква, например «к?рта» → карта, корта, курта. */
-    fun matchPattern(pattern: String, max: Int = 16): List<String> = Suggester.matchPattern(words, stress, pattern, max)
+    fun matchPattern(pattern: String, max: Int = 16): List<String> {
+        if(!ready||pattern.length !in 1..64||max<=0)return emptyList()
+        val key=pattern.lowercase(RU) to max.coerceAtMost(64)
+        return patternCache.getOrCompute(key){Suggester.matchPattern(words,stress,key.first,key.second)}
+    }
 
     /** Позиции ударения: ударение стоит после символа с этим номером (1 = после первой буквы). Пусто, если слова нет в базе. */
     fun stressPositions(word: String): List<Int> {
+        if(!ready)return emptyList()
         val s = stress.find(word.lowercase(RU))
         if (s < 0) return emptyList()
         val ln = stress.line(s)
@@ -225,6 +249,7 @@ object Dict {
 
     /** Метки из OpenCorpora: V — глагол, G — деепричастие, O — возможна и другая часть речи. */
     fun pos(word: String): String {
+        if(!ready)return ""
         val s = morph.find(word.lowercase(RU))
         return if (s < 0) "" else morph.line(s).substringAfter('\t', "")
     }
