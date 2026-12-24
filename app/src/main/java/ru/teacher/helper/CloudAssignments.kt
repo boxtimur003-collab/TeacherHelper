@@ -1,6 +1,5 @@
 package ru.teacher.helper
 
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Source
@@ -55,8 +54,8 @@ internal object CloudAssignments {
         val id=when {s.startsWith(WEB)->s.removePrefix(WEB);s.startsWith(LOCAL)->s.removePrefix(LOCAL);else->return null}
         return id.takeIf{ID.matches(it)}
     }
-    fun signedIn():Boolean=runCatching{FirebaseAuth.getInstance().currentUser?.isEmailVerified==true}.getOrDefault(false)
-    private fun user()=runCatching{FirebaseAuth.getInstance().currentUser}.getOrNull()?.takeIf{it.isEmailVerified && !it.email.isNullOrBlank()}
+    fun signedIn():Boolean=runCatching{TeacherAccount.auth()?.currentUser?.isEmailVerified==true}.getOrDefault(false)
+    private fun user()=runCatching{TeacherAccount.auth()?.currentUser}.getOrNull()?.takeIf{it.isEmailVerified && !it.email.isNullOrBlank()}
         ?: throw IllegalStateException("Войдите через Google в настройках, затем повторите.")
     private fun db()=FirebaseFirestore.getInstance().collection(COLLECTION)
     private suspend fun<T> Task<T>.resultAwait():T = suspendCancellableCoroutine { continuation ->

@@ -29,17 +29,19 @@ import kotlinx.coroutines.tasks.await
 
 internal object TeacherAccount {
     private var initialized = false
+    @Volatile private var memoryOnly = false
     @Synchronized fun initialize() {
         if (initialized) return
         // Student reports must not remain in a persistent cache shared between accounts.
-        runCatching {
+        memoryOnly = runCatching {
             FirebaseFirestore.getInstance().firestoreSettings =
                 FirebaseFirestoreSettings.Builder()
                     .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build()).build()
-        }
+        }.isSuccess
         initialized = true
     }
-    fun auth(): FirebaseAuth? = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    fun cloudReady(): Boolean = BuildConfig.AUTH_ENABLED && memoryOnly
+    fun auth(): FirebaseAuth? = if(!cloudReady()) null else runCatching { FirebaseAuth.getInstance() }.getOrNull()
     suspend fun signIn(context: Context) {
         check(BuildConfig.AUTH_ENABLED) { "Вход доступен в подписанной версии приложения." }
         val auth = auth() ?: error("Не удалось подключиться к сервису аккаунтов.")
@@ -121,11 +123,12 @@ internal fun TeacherAccountCard() {
                         catch(e: Exception){message=TeacherAccount.message(e)}
                         finally{busy=false}
                     }
-                }, modifier=Modifier.fillMaxWidth(),enabled=!busy && BuildConfig.AUTH_ENABLED) {
+                }, modifier=Modifier.fillMaxWidth(),enabled=!busy && TeacherAccount.cloudReady()) {
                     if(busy) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
                     else { Text("G",fontWeight=FontWeight.Bold);Spacer(Modifier.width(10.dp));Text("Войти через Google") }
                 }
                 if(!BuildConfig.AUTH_ENABLED) Text("Google-вход доступен только в подписанном релизе.", style=MaterialTheme.typography.bodySmall)
+                else if(!TeacherAccount.cloudReady()) Text("Облачные работы временно недоступны. Локальные функции работают.",style=MaterialTheme.typography.bodySmall)
             } else {
                 OutlinedButton(onClick={
                     scope.launch { busy=true;try { TeacherAccount.signOut(context) } finally{busy=false} }
