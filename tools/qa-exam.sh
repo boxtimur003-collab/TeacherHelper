@@ -125,8 +125,11 @@ PYLINK
 )
 test -n "$TOKEN"
 adb exec-out screencap -p > ui-smoke/exam-link-share.png
+# Close the dialog, then drive the preview's visible Back button. Hardware Back
+# immediately after dismissal can be consumed by the outgoing Compose dialog.
 tap 'Закрыть'
-adb shell input keyevent 4
+wait_text 'Вариант 1 из 1'
+tap 'Назад'
 wait_text 'Новая работа'
 adb shell am start -a android.intent.action.VIEW -d "teacherhelper://assignment/v1/$TOKEN" -p "$PKG"
 wait_text 'Ссылка TeacherHelper'
