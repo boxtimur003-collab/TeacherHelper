@@ -1,0 +1,102 @@
+diff --git a/README.md b/README.md
+index 91d3d04..e5a9c0d 100644
+--- a/README.md
++++ b/README.md
+@@ -6,10 +6,10 @@
+ 
+ - **Мультитул.** Камера, изображения, PDF и текст. OCR Tesseract на русском с улучшением контраста, наклона и теней; перед обработкой распознанный текст можно исправить вручную. Словарный поиск, пропуски букв, ударения, орфографические подсказки, компактный поиск по номеру и теме, справочник пунктуации. Отдельная кнопка открывает в браузере сверку одного выбранного слова по Грамота.ру или Академосу; фото и весь текст автоматически не отправляются. Мультитул не вызывает нейросеть. Контекстные подсказки для запятых не заменяют полноценный синтаксический разбор. Старые сохранённые чаты доступны в архиве мультитула, не смешиваются с новыми ИИ-диалогами.
+ - **Подготовка.** Расширенный проверяемый авторский банк русского языка по структуре ОГЭ и ЕГЭ 2027, отдельные тематические тренажёры и общий поиск. Учебный вариант и экзамен с таймером, бланком ответов и пометками. Длинные тексты связаны с заданием и сочинением, ключи для кратких ответов проверяются без нейросети. Развёрнутая письменная часть и итоговый экзаменационный балл требуют проверки учителем. Точные объёмы и ограничения: [банк заданий](tools/EXAM_BANK.md). Дополнительные задания можно открыть на [РЕШУ ЕГЭ](https://rus-ege.sdamgia.ru/), [РЕШУ ОГЭ](https://rus-oge.sdamgia.ru/); защищённый банк не переиздаётся.
+-- **Конструктор учителя.** Подбор заданий, количество вариантов, просмотр и отдельные ключи, сохранение, отправка материала или ссылки. Ссылка переносит только идентификаторы заданий и проверочный отпечаток, без паролей, ключа ответов и персональных данных. Ученику нужен совместимый TeacherHelper; можно открыть ссылку или вставить её в приложении. Синхронизация оценок с аккаунтом учителя пока не реализована.
++- **Конструктор учителя.** Подбор заданий, количество вариантов, просмотр и отдельные ключи, сохранение, отправка материала или ссылки. Ссылка переносит только идентификаторы заданий и проверочный отпечаток, без паролей, ключа ответов и персональных данных. Ученику нужен совместимый TeacherHelper; можно открыть ссылку или вставить её в приложении. После необязательного входа через Google учитель может назначить работу на подтверждённую почту ученика, потребовать пояснение, получить однократную сдачу и оставить отзыв. Работы защищены правилами Firestore; локальная база ответов означает, что режим контрольной не является защищённым прокторингом. Доступна печать и сохранение PDF.
+ - **ИИ-помощник.** Локальный чат с историей, остановкой, прогрессом реальных токенов контекста и ответа, опциональной фоновой работой с уведомлениями. Для составления тестов используется только встроенный проверенный банк. Для ЕГЭ №27 можно попросить тренировочный образец по конкретному тексту или качественный разбор своего сочинения по критериям ФИПИ; это не официальная оценка. Маленькая модель может ошибаться, поэтому замечания нужно перепроверять. Голосовой ввод зависит от системной службы распознавания.
+ 
+-Новая главная, нижняя навигация с переключением свайпом, светлая/тёмная/системная тема, несколько мягких фонов и акцентов, собственное изображение из галереи, масштаб текста, настройка плавности переходов, единые векторные иконки.
++Новая главная, нижняя навигация с переключением свайпом, светлая/тёмная/системная тема, десять тем Timor Launcher с дневным и ночным режимами, живыми частицами и отключаемой анимацией, собственное изображение из галереи, масштаб текста, настройка плавности переходов, единые векторные иконки.
+ 
+ ## Модель и словари
+ 
+@@ -28,7 +28,7 @@ gunzip app/src/main/assets/*.txt.gz
+ TEACHER_QA=1 gradle assembleDebug
+ ```
+ 
+-QA-сборка устанавливается отдельно (`ru.teacher.helper.qa`) и не заменяет основное приложение. GitHub Actions на ветке `teacher-polish-20261224` публикует проверочный APK и результаты эмуляторной проверки интерфейса. Для производственной сборки `main` отдельная задача подписи использует защищённую среду `teacher-release` (только main). Ключ не хранится в исходниках. Android 9+ поддерживает цепочку смены ключа; старый ключ не используется для подписи. Android 8 и ранее остаются на старой версии.
++QA-сборка устанавливается отдельно (`ru.teacher.helper.qa`) и не заменяет основное приложение. GitHub Actions на ветке `teacher-connected-qa` публикует проверочный APK и результаты эмуляторной проверки интерфейса. Для производственной сборки `main` отдельная задача подписи использует защищённую среду `teacher-release` (только main). Ключ не хранится в исходниках. Android 9+ поддерживает цепочку смены ключа; старый ключ не используется для подписи. Android 8 и ранее остаются на старой версии.
+ 
+ ## Обновления
+ 
+diff --git a/app/src/main/java/ru/teacher/helper/CloudAssignments.kt b/app/src/main/java/ru/teacher/helper/CloudAssignments.kt
+index f2c41e5..de92fbe 100644
+--- a/app/src/main/java/ru/teacher/helper/CloudAssignments.kt
++++ b/app/src/main/java/ru/teacher/helper/CloudAssignments.kt
+@@ -1,6 +1,5 @@
+ package ru.teacher.helper
+ 
+-import com.google.firebase.auth.FirebaseAuth
+ import com.google.firebase.firestore.FirebaseFirestore
+ import com.google.firebase.firestore.FieldValue
+ import com.google.firebase.firestore.Source
+@@ -55,8 +54,8 @@ internal object CloudAssignments {
+         val id=when {s.startsWith(WEB)->s.removePrefix(WEB);s.startsWith(LOCAL)->s.removePrefix(LOCAL);else->return null}
+         return id.takeIf{ID.matches(it)}
+     }
+-    fun signedIn():Boolean=runCatching{FirebaseAuth.getInstance().currentUser?.isEmailVerified==true}.getOrDefault(false)
+-    private fun user()=runCatching{FirebaseAuth.getInstance().currentUser}.getOrNull()?.takeIf{it.isEmailVerified && !it.email.isNullOrBlank()}
++    fun signedIn():Boolean=runCatching{TeacherAccount.auth()?.currentUser?.isEmailVerified==true}.getOrDefault(false)
++    private fun user()=runCatching{TeacherAccount.auth()?.currentUser}.getOrNull()?.takeIf{it.isEmailVerified && !it.email.isNullOrBlank()}
+         ?: throw IllegalStateException("Войдите через Google в настройках, затем повторите.")
+     private fun db()=FirebaseFirestore.getInstance().collection(COLLECTION)
+     private suspend fun<T> Task<T>.resultAwait():T = suspendCancellableCoroutine { continuation ->
+diff --git a/app/src/main/java/ru/teacher/helper/TeacherAccount.kt b/app/src/main/java/ru/teacher/helper/TeacherAccount.kt
+index f722286..1598e99 100644
+--- a/app/src/main/java/ru/teacher/helper/TeacherAccount.kt
++++ b/app/src/main/java/ru/teacher/helper/TeacherAccount.kt
+@@ -29,17 +29,19 @@ import kotlinx.coroutines.tasks.await
+ 
+ internal object TeacherAccount {
+     private var initialized = false
++    @Volatile private var memoryOnly = false
+     @Synchronized fun initialize() {
+         if (initialized) return
+         // Student reports must not remain in a persistent cache shared between accounts.
+-        runCatching {
++        memoryOnly = runCatching {
+             FirebaseFirestore.getInstance().firestoreSettings =
+                 FirebaseFirestoreSettings.Builder()
+                     .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build()).build()
+-        }
++        }.isSuccess
+         initialized = true
+     }
+-    fun auth(): FirebaseAuth? = runCatching { FirebaseAuth.getInstance() }.getOrNull()
++    fun cloudReady(): Boolean = BuildConfig.AUTH_ENABLED && memoryOnly
++    fun auth(): FirebaseAuth? = if(!cloudReady()) null else runCatching { FirebaseAuth.getInstance() }.getOrNull()
+     suspend fun signIn(context: Context) {
+         check(BuildConfig.AUTH_ENABLED) { "Вход доступен в подписанной версии приложения." }
+         val auth = auth() ?: error("Не удалось подключиться к сервису аккаунтов.")
+@@ -121,11 +123,12 @@ internal fun TeacherAccountCard() {
+                         catch(e: Exception){message=TeacherAccount.message(e)}
+                         finally{busy=false}
+                     }
+-                }, modifier=Modifier.fillMaxWidth(),enabled=!busy && BuildConfig.AUTH_ENABLED) {
++                }, modifier=Modifier.fillMaxWidth(),enabled=!busy && TeacherAccount.cloudReady()) {
+                     if(busy) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+                     else { Text("G",fontWeight=FontWeight.Bold);Spacer(Modifier.width(10.dp));Text("Войти через Google") }
+                 }
+                 if(!BuildConfig.AUTH_ENABLED) Text("Google-вход доступен только в подписанном релизе.", style=MaterialTheme.typography.bodySmall)
++                else if(!TeacherAccount.cloudReady()) Text("Облачные работы временно недоступны. Локальные функции работают.",style=MaterialTheme.typography.bodySmall)
+             } else {
+                 OutlinedButton(onClick={
+                     scope.launch { busy=true;try { TeacherAccount.signOut(context) } finally{busy=false} }
+diff --git a/app/src/main/res/values/firebase_client.xml b/app/src/main/res/values/firebase_client.xml
+index 60fe4a4..8194426 100644
+--- a/app/src/main/res/values/firebase_client.xml
++++ b/app/src/main/res/values/firebase_client.xml
+@@ -2,7 +2,7 @@
+ <!-- Public Firebase client SDK identifiers. Never add OAuth client secrets or service-account credentials. -->
+ <resources>
+     <string name="google_app_id" translatable="false">1:569284113927:android:14caa2b2eacadb37499ca2</string>
+-    <string name="google_api_key" translatable="false">AIzaSyCz9q_3fZtT83aG4Z8e6VTOGt7HxSYKqTo</string>
++    <string name="google_api_key" translatable="false">AIzaSyDwZ0A6aDCeJkg9FzycBhYqRMlSzYSO6cE</string>
+     <string name="gcm_defaultSenderId" translatable="false">569284113927</string>
+     <string name="project_id" translatable="false">teacherhelper-68aad</string>
+     <string name="default_web_client_id" translatable="false">569284113927-t6lret8ril1gvmuk3ln9bj02rgs2j9c7.apps.googleusercontent.com</string>
