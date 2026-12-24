@@ -2,6 +2,10 @@ package ru.teacher.helper
 
 import android.content.Context
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.PowerManager
+import android.animation.ValueAnimator
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -52,12 +56,38 @@ class Prefs(ctx: Context) {
     var fontScale: Float
         get() = p.getFloat("font_scale", 1f).coerceIn(.85f, 1.3f)
         set(v) { p.edit().putFloat("font_scale", v.coerceIn(.85f, 1.3f)).apply() }
+    var liveMotion: Boolean
+        get() = p.getBoolean("live_motion", true)
+        set(v) { p.edit().putBoolean("live_motion", v).apply() }
     var aiBackground: Boolean
         get() = p.getBoolean("ai_background", true)
         set(v) { p.edit().putBoolean("ai_background", v).apply() }
 }
 
 class MainActivity : ComponentActivity() {
+    private var activeForMotion by mutableStateOf(false)
+    private var systemAllowsMotion by mutableStateOf(true)
+    private val powerWatcher=object:BroadcastReceiver(){
+        override fun onReceive(context:Context,intent:Intent){refreshMotionPolicy()}
+    }
+    private fun refreshMotionPolicy(){
+        systemAllowsMotion=!(getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode &&
+            (android.os.Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled())
+    }
+    override fun onStart(){
+        super.onStart()
+        refreshMotionPolicy()
+        androidx.core.content.ContextCompat.registerReceiver(this,powerWatcher,IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+    override fun onResume(){
+        super.onResume()
+        refreshMotionPolicy()
+        activeForMotion=true
+    }
+    override fun onPause(){
+        activeForMotion=false
+        super.onPause()
+    }
     private var openUpdates by mutableIntStateOf(0)
     private var openAi by mutableIntStateOf(0)
     private var incomingAssignment by mutableStateOf<String?>(null)
@@ -87,6 +117,8 @@ class MainActivity : ComponentActivity() {
         if (level >= 10) AiChatController.trim()
     }
     override fun onStop() {
+        activeForMotion=false
+        unregisterReceiver(powerWatcher)
         super.onStop()
         if (!isChangingConfigurations) AiChatController.cancelForegroundOnly()
     }
@@ -104,14 +136,15 @@ class MainActivity : ComponentActivity() {
             var wallpaper by rememberSaveable { mutableStateOf(prefs.wallpaper) }
             var fontScale by rememberSaveable { mutableFloatStateOf(prefs.fontScale) }
             var aiBackground by rememberSaveable { mutableStateOf(prefs.aiBackground) }
-            val dark = when (theme) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+            var liveMotion by rememberSaveable { mutableStateOf(prefs.liveMotion) }
+            val dark = liveTheme(wallpaper)?.dark ?: when (theme) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !dark
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            TeacherTheme(dark, accent, wallpaper, fontScale) {
+            TeacherTheme(dark, accent, wallpaper, fontScale, activeForMotion && systemAllowsMotion && motion && liveMotion) {
                 App(prefs, theme, accent, motion,
                     { prefs.theme = it; theme = it },
                     { prefs.accent = it; accent = it },
@@ -120,7 +153,7 @@ class MainActivity : ComponentActivity() {
                     { prefs.wallpaper = it; wallpaper = it },
                     { prefs.fontScale = it; fontScale = prefs.fontScale },
                     { prefs.aiBackground = it; aiBackground = it },
-                    openAi, incomingAssignment, { incomingAssignment=null;intent.data=null })
+                    openAi, incomingAssignment, { incomingAssignment=null;intent.data=null }, liveMotion, { prefs.liveMotion=it;liveMotion=it })
             }
         }
     }
@@ -134,7 +167,7 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
         onTheme: (String) -> Unit, onAccent: (String) -> Unit, onMotion: (Boolean) -> Unit, openUpdates: Int = 0,
         wallpaper: String = "plain", fontScale: Float = 1f, aiBackground: Boolean = true,
         onWallpaper: (String)->Unit = {}, onFontScale: (Float)->Unit = {}, onAiBackground: (Boolean)->Unit = {},
-        openAi: Int = 0, incomingAssignment: String? = null, onAssignmentConsumed: ()->Unit = {}) {
+        openAi: Int = 0, incomingAssignment: String? = null, onAssignmentConsumed: ()->Unit = {}, liveMotion:Boolean=true, onLiveMotion:(Boolean)->Unit={}) {
     val ctx = LocalContext.current
     var screen by rememberSaveable { mutableStateOf(if(openUpdates>0)1 else 0) }
     LaunchedEffect(openUpdates) { if(openUpdates>0) screen=1 }
@@ -217,7 +250,7 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
                 holder.SaveableStateProvider(route) {
                     when (route) {
                         0 -> Dashboard(ready, prog, err, upd?.available == true, { screen = it }, { retryDict++ })
-                        1 -> NewSettingsScreen(prefs, upd, { upd = it }, theme, accent, motion, onTheme, onAccent, onMotion, goHome, wallpaper, fontScale, onWallpaper, onFontScale, aiBackground, onAiBackground)
+                        1 -> NewSettingsScreen(prefs, upd, { upd = it }, theme, accent, motion, onTheme, onAccent, onMotion, goHome, wallpaper, fontScale, onWallpaper, onFontScale, aiBackground, onAiBackground, liveMotion, onLiveMotion)
                         4 -> MultitoolScreen(ready, prog, err, goHome)
                         16 -> ExamPracticeScreen(goHome, goDrills, incomingAssignment, onAssignmentConsumed, { examActive=it }, { screen=18 })
                         17 -> ExamBuilderScreen(goHome)
