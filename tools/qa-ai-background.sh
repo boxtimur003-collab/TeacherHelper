@@ -7,6 +7,7 @@ MODEL_SIZE=1117320736
 MODEL_PATH="${1:-${RUNNER_TEMP:-/tmp}/teacher-qa-model.gguf}"
 REMOTE=files/local-ai/qwen-15b-6a1a2eb6d156.gguf
 mkdir -p ui-smoke
+trap 'adb logcat -d -t 3000 > ui-smoke/ai-logcat.txt || true; adb shell "run-as $PKG cat shared_prefs/offline_ai_conversations.xml" > ui-smoke/ai-history.xml || true' EXIT
 if [[ ! -f "$MODEL_PATH" ]] || ! echo "$MODEL_SHA  $MODEL_PATH" | sha256sum -c --status; then
     curl -fL --retry 3 --connect-timeout 20 --max-time 1200 \
       'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf?download=true' -o "$MODEL_PATH"
@@ -28,6 +29,7 @@ adb shell "run-as $PKG sha256sum $REMOTE" | tee ui-smoke/ai-model-sha.txt | grep
 adb shell "run-as $PKG rm -f files/local-ai/qwen-15b-6a1a2eb6d156.verified"
 printf '%s' '<map><boolean name="auto" value="false"/><boolean name="ai_background" value="true"/></map>' | adb shell -T "run-as $PKG sh -c 'cat > shared_prefs/p.xml'"
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+adb logcat -c
 adb shell am start -n "$PKG/ru.teacher.helper.MainActivity" --ez teacher_open_ai true -f 0x24000000
 function dump_ui(){
     adb shell rm -f /sdcard/teacher-ai-qa.xml >/dev/null

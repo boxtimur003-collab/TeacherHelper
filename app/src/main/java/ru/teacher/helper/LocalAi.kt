@@ -148,7 +148,8 @@ internal object LocalAi {
             if(request.cancelled)return Reply(error="Остановлено")
             status("Локальный ИИ думает…")
             val messages=boundedHistory(history,question,essayMode)
-            val threads=(Runtime.getRuntime().availableProcessors()-2).coerceIn(1,3)
+            val cpuCount=Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val threads=if(cpuCount<=2)cpuCount else (cpuCount-2).coerceIn(2,3)
             val generated=inference.value.submit<String?> {
                 if(request.cancelled)null else generateNative(
                     file.absolutePath.toByteArray(Charsets.UTF_8),
