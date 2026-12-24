@@ -81,7 +81,35 @@ function screenshot() { adb exec-out screencap -p > "ui-smoke/$1.png"; }
 trap 'adb logcat -d -t 2000 > ui-smoke/logcat.txt || true' EXIT
 wait_text TeacherHelper
 screenshot home-dark
-tap_scrolling Настройки;wait_text 'Внешний вид';tap_scrolling 'Размер шрифта';screenshot theme
+tap_scrolling Настройки;wait_text 'Внешний вид'
+wait_text 'Готовые темы';screenshot live-theme-picker
+tap_scrolling 'Океан'
+sleep 1
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:ocean'
+tap_scrolling 'Живые градиенты'
+# Some device trees merge the switch label into the enclosing row; tap the switch
+# itself if the label tap did not change it.
+if ! adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion" value="false"'; then
+  dump_ui
+  read -r sx sy < <(python3 - <<'PYSWITCH'
+import re,xml.etree.ElementTree as ET
+for n in ET.parse('ui-smoke/current.xml').getroot().iter('node'):
+    if n.get('class')=='android.widget.Switch':
+        a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds','')));print((a+c)//2,(b+d)//2);break
+PYSWITCH
+  )
+  adb shell input tap "$sx" "$sy";sleep 1
+fi
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion" value="false"'
+screenshot live-theme-static
+adb shell input keyevent 4;wait_text TeacherHelper;screenshot ocean-home
+adb shell am force-stop "$PKG";adb shell am start -n "$PKG/ru.teacher.helper.MainActivity"
+wait_text TeacherHelper
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:ocean'
+tap_scrolling Настройки;wait_text 'Готовые темы';tap_scrolling 'Свой стиль'
+sleep 1
+adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q '>plain<'
+tap_scrolling 'Размер шрифта';screenshot theme
 adb shell input keyevent 4;wait_text TeacherHelper
 tap_label Тесты;wait_text 'Поиск по всем темам';screenshot exam-catalog
 # The separate exam smoke uses the same helpers and the current catalog.
