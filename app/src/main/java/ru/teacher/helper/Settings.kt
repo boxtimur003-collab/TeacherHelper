@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -31,7 +34,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)->Unit,
                       theme: String, accent: String, motion: Boolean,
-                      onTheme: (String)->Unit, onAccent: (String)->Unit, onMotion: (Boolean)->Unit, onBack: ()->Unit) {
+                      onTheme: (String)->Unit, onAccent: (String)->Unit, onMotion: (Boolean)->Unit, onBack: ()->Unit,
+                      wallpaper: String = "plain", fontScale:Float=1f,
+                      onWallpaper:(String)->Unit={}, onFontScale:(Float)->Unit={},
+                      aiBackground:Boolean=true,onAiBackground:(Boolean)->Unit={}) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var repo by remember { mutableStateOf(prefs.repo) }
@@ -50,6 +56,24 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
         if(!granted) status="Скачивание продолжится, но уведомление отключено. Следите за прогрессом здесь."
     }
     var failure by remember { mutableStateOf(false) }
+    var wallpaperBusy by remember { mutableStateOf(false) }
+    var wallpaperStatus by remember { mutableStateOf("") }
+    var hasCustom by remember { mutableStateOf(PersonalWallpaper.exists(ctx)) }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if(uri!=null && !wallpaperBusy){
+            scope.launch {
+                wallpaperBusy=true;wallpaperStatus="Подготавливаем фото…"
+                try {
+                    val chosen=withContext(Dispatchers.IO){PersonalWallpaper.save(ctx.applicationContext,uri)}
+                    hasCustom=true;onWallpaper(chosen);wallpaperStatus="Фото сохранено только на устройстве"
+                } catch(e:CancellationException){throw e}
+                catch(e:Exception){wallpaperStatus="Не удалось выбрать фото: "+e.message.orEmpty().take(100)}
+                finally{wallpaperBusy=false}
+            }
+        }
+    }
+    var slider by remember(fontScale) { mutableFloatStateOf(saneFontScale(fontScale)) }
+
     val colors=MaterialTheme.colorScheme
     val validRepo = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matches(repo.trim())
     fun check() {
@@ -108,10 +132,51 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                 HorizontalDivider(color=colors.outlineVariant)
                 Text("Акцент",fontWeight=FontWeight.SemiBold)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    accents.forEach{(key,color)-> FilterChip(selected=accent==key,onClick={onAccent(key)},leadingIcon={Box(Modifier.size(16.dp).clip(CircleShape).background(color))},label={Text(when(key){"teal"->"Мята";"berry"->"Ягодный";else->"Индиго"})}) }
+                    accents.forEach{(key,color)-> FilterChip(selected=accent==key,onClick={onAccent(key)},leadingIcon={Box(Modifier.size(16.dp).clip(CircleShape).background(color))},label={Text(accentName(key))}) }
                 }
                 HorizontalDivider(color=colors.outlineVariant)
+                Text("Фон",fontWeight=FontWeight.SemiBold)
+                Text("Мягкие оттенки в светлой и тёмной темах.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    wallpapers.forEach{ palette ->
+                        FilterChip(selected=wallpaper==palette.id,onClick={onWallpaper(palette.id)},
+                            leadingIcon={Box(Modifier.size(18.dp).clip(CircleShape).background(if(colors.background.red<.4f)palette.dark else palette.light)
+                                .border(1.dp,colors.outline,CircleShape))},
+                            label={Text(palette.name)})
+                    }
+                }
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    if(hasCustom) FilterChip(selected=wallpaper.startsWith("photo:"),enabled=!wallpaperBusy,onClick={onWallpaper(PersonalWallpaper.key(ctx))},label={Text("Моё фото")})
+                    OutlinedButton(onClick={try{gallery.launch("image/*")}catch(e:Exception){wallpaperStatus="Галерея недоступна"}},enabled=!wallpaperBusy){Text("Выбрать фото")}
+                    if(hasCustom) TextButton(onClick={
+                        scope.launch{
+                            wallpaperBusy=true
+                            withContext(Dispatchers.IO){PersonalWallpaper.remove(ctx.applicationContext)}
+                            hasCustom=false;if(wallpaper.startsWith("photo:"))onWallpaper("plain")
+                            wallpaperStatus="Фото удалено";wallpaperBusy=false
+                        }
+                    },enabled=!wallpaperBusy){Text("Убрать фото")}
+                }
+                if(wallpaperBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(wallpaperStatus.isNotBlank())Text(wallpaperStatus,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                HorizontalDivider(color=colors.outlineVariant)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.SpaceBetween){
+                    Text("Размер шрифта",fontWeight=FontWeight.SemiBold)
+                    Text("${(slider*100).roundToInt()}%")
+                }
+                Slider(value=slider,onValueChange={slider=it},onValueChangeFinished={onFontScale(slider)},valueRange=.85f..1.3f,steps=8)
+                Text("Пример текста: подготовка к экзамену",style=MaterialTheme.typography.bodyMedium)
+                Text("Размер применяется ко всему приложению с учётом системных настроек.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                TextButton(onClick={slider=1f;onFontScale(1f)}){Text("Вернуть обычный размер")}
+                HorizontalDivider(color=colors.outlineVariant)
                 SettingSwitch("Плавные переходы","Отключите для более быстрого переключения",motion,onMotion)
+            }
+        }
+        Text("Локальный ИИ",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.surface)){
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                SettingSwitch("Ответы ИИ в фоне","Продолжает подготовку ответа после перехода на другой экран",aiBackground,onAiBackground)
+                Text("Уведомления о готовности зависят от разрешения Android; принудительная остановка может прервать ответ.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
             }
         }
         Text("Обновления",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
@@ -150,7 +215,7 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
         Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.surface)){
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Работа на устройстве",fontWeight=FontWeight.SemiBold)
-                Text("Фото, словарная проверка и локальный ИИ обрабатываются на телефоне. Интернет нужен для обновлений. Если используется системный голосовой ввод, условия обработки зависят от установленного распознавателя.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+                Text("Фото, словарная проверка и локальный ИИ обрабатываются на телефоне. Интернет нужен для обновлений, установки ИИ-модели и открытия выбранного слова во внешнем словаре по вашему нажатию. Системный голосовой ввод зависит от установленного распознавателя.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
             }
         }
     }

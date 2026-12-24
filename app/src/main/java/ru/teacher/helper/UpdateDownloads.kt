@@ -94,6 +94,27 @@ internal object UpdateDownloads {
         failed(ctx,"Файл обновления больше недоступен. Скачайте его снова.")
         return null
     }
+    /** Remove only a cached installer proven byte-identical to the installed APK.
+     * Call on IO. On interrupted downloads or a different staged update, retain the file. */
+    @Synchronized fun pruneInstalled(ctx: Context): Long {
+        restore(ctx)
+        if(flow.value.phase in listOf(DownloadPhase.DOWNLOADING,DownloadPhase.CLEANING,DownloadPhase.READY))return 0
+        val cached=file(ctx);val installed=File(ctx.applicationInfo.sourceDir)
+        if(!cached.isFile || !installed.isFile || cached.length()!=installed.length() ||
+            java.nio.file.Files.isSymbolicLink(cached.toPath())) return 0
+        fun digest(f:File):ByteArray {
+            val sha=java.security.MessageDigest.getInstance("SHA-256")
+            f.inputStream().buffered().use { input ->
+                val buffer=ByteArray(128*1024)
+                while(true){val n=input.read(buffer);if(n<0)break;if(n>0)sha.update(buffer,0,n)}
+            }
+            return sha.digest()
+        }
+        val identical=runCatching{java.security.MessageDigest.isEqual(digest(cached),digest(installed))}.getOrDefault(false)
+        val len=cached.length()
+        return if(identical && cached.delete())len else 0
+    }
+
     /** Only known disposable artifacts. Preserve a READY APK, active model, chats, dictionaries and other app files. */
     @Synchronized fun cleanup(ctx: Context): Long {
         restore(ctx)

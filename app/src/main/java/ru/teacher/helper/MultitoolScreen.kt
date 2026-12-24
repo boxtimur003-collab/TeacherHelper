@@ -1,6 +1,7 @@
 package ru.teacher.helper
 
 import android.net.Uri
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -17,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
@@ -24,6 +26,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -247,7 +251,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                 referencePage = false
             }
         } else if (referencePage) {
-            ReferencePage(refSection, query, { refSection = it }, { query = it }, Modifier.weight(1f))
+            ReferencePage(refSection, query, { refSection = it }, { query = it }, Modifier.weight(1f),ready)
         } else {
             LazyColumn(
                 state = list,
@@ -314,6 +318,15 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                             }, enabled = !busy, label = { Text("Пометка (1)") })
                             AssistChip(onClick = { confirmClear = true }, enabled = field.text.isNotBlank() && !busy, label = { Text("Очистить") })
                         }
+                        val selectedWord=remember(field.selection,field.text){
+                            if(field.selection.collapsed)null else ReferenceLookup.word(field.text.substring(
+                                minOf(field.selection.start,field.selection.end),maxOf(field.selection.start,field.selection.end)))
+                        }
+                        if(selectedWord!=null) {
+                            OutlinedButton(onClick={query=selectedWord;refSection=LanguageReference.Section.SPELLING;referencePage=true;historyPage=false},enabled=!busy,modifier=Modifier.fillMaxWidth()){
+                                Text("Сверить слово «$selectedWord»")
+                            }
+                        }
                         if (notify.isNotEmpty()) Text(notify, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("2. Способ проверки", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -325,12 +338,10 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = { taskOpen = true }, enabled = !busy,
                                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
-                                ) { Text(if (selectedTask == 0) "Тип задания: автоматически  ▾" else Tasks.names[selectedTask] + "  ▾") }
-                                DropdownMenu(expanded = taskOpen, onDismissRequest = { taskOpen = false }) {
-                                    Tasks.names.forEachIndexed { index, name ->
-                                        DropdownMenuItem(text = { Text(name) }, onClick = { selectedTask = index; taskOpen = false; report = null })
-                                    }
-                                }
+                                ) { Text(if (selectedTask == 0) "Автоматически определить тип  ▾" else Tasks.names[selectedTask] + "  ▾",maxLines=2,overflow=TextOverflow.Ellipsis) }
+                                if(taskOpen) TaskPicker(selectedTask,onClose={taskOpen=false},onSelect={index->
+                                    selectedTask=index;taskOpen=false;report=null
+                                })
                                 Text("Подбор пропусков, ответы по словарю и правилам. Спорные варианты отмечаются.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -362,7 +373,8 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                             result.solved?.let { SolvedCard(it) { clip.setText(AnnotatedString(it.answer)); notify = "Ответ скопирован." } }
                             result.analysis?.let { analysis ->
                                 Text(if (result.mode == MultiMode.SOLVE) "Готовый ответ не найден. Разбор по словарю:" else "Разбор по словарю:", style = MaterialTheme.typography.bodyMedium)
-                                DictionaryResult(analysis, result.mode == MultiMode.SOLVE || spell, result.mode == MultiMode.SOLVE || stress) { from, to ->
+                                DictionaryResult(analysis, result.mode == MultiMode.SOLVE || spell, result.mode == MultiMode.SOLVE || stress,
+                                    onLookup={word->query=word;refSection=LanguageReference.Section.SPELLING;referencePage=true;historyPage=false}) { from, to ->
                                     replaceDraft(Analyzer.replaceToken(field.text, from, to))
                                     runCheck()
                                 }
@@ -391,6 +403,100 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Bounded sheet replaces the overflowing platform dropdown. */
+@Composable
+private fun TaskPicker(selected:Int,onClose:()->Unit,onSelect:(Int)->Unit){
+    var q by rememberSaveable { mutableStateOf("") }
+    val screen=LocalConfiguration.current.screenHeightDp
+    val groups=remember(q){
+        val needle=q.trim().lowercase().replace('ё','е')
+        Tasks.names.withIndex().filter{it.index!=0 && it.value.lowercase().replace('ё','е').contains(needle)}
+            .groupBy{when(it.index){in 1..3,in 22..26 -> "Работа с текстом";in 4..8 -> "Нормы речи";in 9..15 -> "Орфография";else -> "Пунктуация"}}
+    }
+    Dialog(onDismissRequest=onClose){
+        Surface(shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surface,
+            modifier=Modifier.fillMaxWidth()){
+            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Text("Тип задания ЕГЭ",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+                OutlinedTextField(q,{q=it.take(100)},modifier=Modifier.fillMaxWidth(),singleLine=true,
+                    label={Text("Номер или название")},placeholder={Text("Например, 15 или НН")})
+                FilledTonalButton(onClick={onSelect(0)},modifier=Modifier.fillMaxWidth()){
+                    Text(if(selected==0)"Автоматически · выбрано" else "Автоматически")
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max=(screen*.46f).coerceIn(90f,330f).dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                    groups.forEach{(group,entries)->
+                        item{Text(group,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(top=6.dp))}
+                        items(entries,key={it.index}){entry->
+                            TextButton(onClick={onSelect(entry.index)},modifier=Modifier.fillMaxWidth(),contentPadding=PaddingValues(horizontal=6.dp,vertical=5.dp)){
+                                Row(Modifier.fillMaxWidth()){
+                                    Text(entry.value,Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurface)
+                                    if(selected==entry.index)Text("✓",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    if(groups.isEmpty())item{Text("Не найдено. Попробуйте другое слово.",style=MaterialTheme.typography.bodySmall)}
+                }
+                TextButton(onClick=onClose,modifier=Modifier.align(Alignment.End)){Text("Закрыть")}
+            }
+        }
+    }
+}
+
+private data class LocalWordResult(val known:Boolean,val forms:List<String>,val suggestions:List<String>)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WordReferenceCard(query:String,ready:Boolean) {
+    val context=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val word=ReferenceLookup.word(query)
+    var checked by remember(word){mutableStateOf<LocalWordResult?>(null)}
+    var checking by remember(word){mutableStateOf(false)}
+    var status by remember(word){mutableStateOf("")}
+    Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer)){
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Text("Словарная проверка",fontWeight=FontWeight.SemiBold)
+            if(word==null)Text("Введите одно русское слово, чтобы проверить написание и ударение. Полный текст и фото не отправляются.",style=MaterialTheme.typography.bodySmall)
+            else {
+                Text(word,style=MaterialTheme.typography.titleMedium)
+                FilledTonalButton(enabled=ready&&!checking,onClick={
+                    scope.launch{
+                        checking=true;status=""
+                        try{checked=withContext(Dispatchers.Default){
+                            val exact=Dict.exactKnown(word)
+                            LocalWordResult(exact,ReferenceLookup.stressed(word,Dict.stressPositions(word)),if(exact)emptyList()else Dict.suggest(word,6))
+                        }}catch(e:CancellationException){throw e}
+                        catch(e:Exception){status="Локальный поиск не завершён"}
+                        finally{checking=false}
+                    }
+                }){Text(if(checking)"Проверяем…" else "Проверить локально")}
+                if(!ready)Text("Словари ещё открываются; сайты можно открыть ниже.",style=MaterialTheme.typography.bodySmall)
+                if(checking)LinearProgressIndicator(Modifier.fillMaxWidth())
+                checked?.let{data->
+                    Text(if(data.known)"Точная форма есть в локальной базе." else "Точная форма не найдена в локальной базе.")
+                    if(data.forms.isNotEmpty())Text("Ударение: "+data.forms.joinToString(" / "))
+                    else Text("Данные об ударении отсутствуют.",style=MaterialTheme.typography.bodySmall)
+                    if(data.suggestions.isNotEmpty())Text("Возможные формы: "+data.suggestions.joinToString(", "),style=MaterialTheme.typography.bodySmall)
+                    Text("База не заменяет современный академический словарь; омонимы сверяйте по смыслу.",style=MaterialTheme.typography.bodySmall)
+                }
+                Text("Сверить в браузере (передаётся только «$word»):",style=MaterialTheme.typography.bodySmall)
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    listOf(ReferenceLookup.Source.GRAMOTA to "Грамота.ру",ReferenceLookup.Source.AKADEMOS to "Академос РАН",
+                        ReferenceLookup.Source.GOOGLE_GRAMOTA to "Google · Грамота").forEach{(source,title)->
+                        TextButton(onClick={
+                            val link=ReferenceLookup.url(source,word)
+                            if(link!=null) runCatching {context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(link)))}
+                                .onFailure{status="Браузер недоступен"}
+                        }){Text(title)}
+                    }
+                }
+                if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -427,7 +533,7 @@ private fun SolvedCard(result: Solver.Result, onCopy: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DictionaryResult(result: Analysis, spell: Boolean, stress: Boolean, onPick: (String, String) -> Unit) {
+private fun DictionaryResult(result: Analysis, spell: Boolean, stress: Boolean, onLookup:(String)->Unit, onPick: (String, String) -> Unit) {
     // Use normal themed text instead of the legacy fixed pastel highlights; chips show all flagged words separately.
     SelectionContainer {
         Text(result.text.text, style = MaterialTheme.typography.bodyLarge)
@@ -444,6 +550,7 @@ private fun DictionaryResult(result: Analysis, spell: Boolean, stress: Boolean, 
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         Text(original, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                        if(ReferenceLookup.word(original)!=null) TextButton(onClick={onLookup(original)}){Text("Сверить в словаре")}
                         if (candidates.isEmpty()) Text("Нет вариантов. Проверьте написание.", style = MaterialTheme.typography.bodySmall)
                         else {
                             Text("Нажмите, чтобы заменить все совпадения:", style = MaterialTheme.typography.bodySmall)
@@ -469,7 +576,7 @@ private fun DictionaryResult(result: Analysis, spell: Boolean, stress: Boolean, 
 @Composable
 private fun ReferencePage(
     section: LanguageReference.Section, query: String,
-    onSection: (LanguageReference.Section) -> Unit, onQuery: (String) -> Unit, modifier: Modifier,
+    onSection: (LanguageReference.Section) -> Unit, onQuery: (String) -> Unit, modifier: Modifier, ready:Boolean,
 ) {
     val entries = remember(section, query) { LanguageReference.search(section, query) }
     val allCount = remember(section) { LanguageReference.entries.count { it.section == section } }
@@ -486,6 +593,7 @@ private fun ReferencePage(
             OutlinedTextField(query, onQuery, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Поиск по словам или правилам") }, shape = RoundedCornerShape(18.dp))
             Text("${entries.size} из $allCount правил", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+            if(section==LanguageReference.Section.SPELLING)WordReferenceCard(query,ready)
         }
         items(entries, key = { it.key }) { entry ->
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
@@ -498,7 +606,7 @@ private fun ReferencePage(
                 }
             }
         }
-        if (entries.isEmpty()) item { Text("Ничего не найдено. Проверьте запрос или смените раздел.") }
+        if (entries.isEmpty()) item { Text("В кратком справочнике нет подходящего правила. Можно проверить слово в словаре.") }
         item {
             Text("Авторские краткие объяснения на основе академических правил русского правописания и справочников «Грамоты.ру». Не заменяют полный нормативный словарь и не охватывают все исключения.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -16,7 +16,9 @@ cp "$dest/llama/LICENSE" "$assets/llama-LICENSE.txt"
 base=https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9
 rm -f "$assets/qwen2.5-0.5b-instruct-q4_k_m.gguf"
 model="$assets/qwen2.5-1.5b-instruct-q4_k_m.gguf"
-if ! echo "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  $model" | sha256sum -c --status; then
+if [[ "${TEACHER_EMBED_MODEL:-0}" == 0 ]]; then
+    rm -f "$model"
+elif ! echo "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  $model" | sha256sum -c --status; then
     curl -fL --retry 3 --connect-timeout 20 --max-time 1200 "$base/qwen2.5-1.5b-instruct-q4_k_m.gguf?download=true" -o "$tmp/model.gguf"
     echo "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e  $tmp/model.gguf" | sha256sum -c
     mv "$tmp/model.gguf" "$model"

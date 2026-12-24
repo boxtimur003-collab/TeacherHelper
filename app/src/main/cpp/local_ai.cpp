@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -32,7 +33,7 @@ llama_model* model(const std::string& path) {
     return cached;
 }
 using Message=std::pair<std::string,std::string>;
-std::string generate(const std::string& path,std::vector<Message> messages,int threads,int maxTokens,int64_t id) {
+std::string generate(const std::string& path,std::vector<Message> messages,int threads,int maxTokens,int64_t id,const std::function<void(int)>& progress={}) {
     std::lock_guard<std::mutex> lock(gate);
     Deadline deadline{Clock::now()+std::chrono::seconds(240), id};
     if(expired(&deadline)) return {};
@@ -41,8 +42,8 @@ std::string generate(const std::string& path,std::vector<Message> messages,int t
     auto* vocab=llama_model_get_vocab(m);
     const char* tmpl=llama_model_chat_template(m,nullptr);
     if(!tmpl) return {};
-    maxTokens=std::clamp(maxTokens,1,512);
-    constexpr int contextSize=4096, batchSize=128;
+    maxTokens=std::clamp(maxTokens,1,896);
+    constexpr int maxContext=4096;
     std::vector<char> prompt;
     int count=0;
     int size=0;
@@ -64,13 +65,16 @@ std::string generate(const std::string& path,std::vector<Message> messages,int t
             if(size<0||size>=static_cast<int>(prompt.size())) return {};
         }
         count=-llama_tokenize(vocab,prompt.data(),size,nullptr,0,true,true);
-        if(count>0 && count+maxTokens<=contextSize)break;
+        if(count>0 && count+maxTokens<=maxContext)break;
         if(messages.size()<4)return {};
         messages.erase(messages.begin()+1,messages.begin()+3);
     }
-    if(count<=0||count+maxTokens>contextSize) return {};
+    if(count<=0||count+maxTokens>maxContext) return {};
     std::vector<llama_token> tokens(count);
     if(llama_tokenize(vocab,prompt.data(),size,tokens.data(),count,true,true)!=count) return {};
+    const int needed=count+maxTokens;
+    const int contextSize=needed<=1024?1024:needed<=2048?2048:4096;
+    const int batchSize=contextSize<=1024?64:128;
     auto cp=llama_context_default_params();
     cp.n_ctx=contextSize;cp.n_batch=batchSize;cp.n_ubatch=batchSize;
     cp.n_threads=std::clamp(threads,1,4);cp.n_threads_batch=cp.n_threads;
@@ -81,6 +85,7 @@ std::string generate(const std::string& path,std::vector<Message> messages,int t
         if(expired(&deadline)) return {};
         auto batch=llama_batch_get_one(tokens.data()+offset,std::min(batchSize,count-offset));
         if(llama_decode(ctx.get(),batch)!=0) return {};
+        if(progress)progress(-std::min(offset+batchSize,count));
     }
     auto sp=llama_sampler_chain_default_params();
     std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)> sampler(llama_sampler_chain_init(sp),llama_sampler_free);
@@ -97,6 +102,7 @@ std::string generate(const std::string& path,std::vector<Message> messages,int t
         if(n<0){piece.resize(-n);n=llama_token_to_piece(vocab,token,piece.data(),static_cast<int>(piece.size()),0,false);}
         if(n<0) break;
         output.append(piece.data(),n);
+        if(progress&&(i==0||(i+1)%8==0))progress(i+1);
         if(i+1<maxTokens&&llama_decode(ctx.get(),llama_batch_get_one(&token,1))!=0) break;
     }
     if(id<=cancelledThrough.load(std::memory_order_relaxed)) return {};
@@ -115,7 +121,7 @@ std::string bytes(JNIEnv* env,jbyteArray arr) {
 }
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_ru_teacher_helper_LocalAi_generateNative(JNIEnv* env,jobject,jbyteArray path,jobjectArray roles,jobjectArray data,jint threads,jint maxTokens,jlong id) {
+Java_ru_teacher_helper_LocalAi_generateNative(JNIEnv* env,jobject,jbyteArray path,jobjectArray roles,jobjectArray data,jint threads,jint maxTokens,jlong id,jobject listener) {
     try {
         auto p=bytes(env,path);
         if(!roles||!data||p.empty()||env->ExceptionCheck())return nullptr;
@@ -136,7 +142,17 @@ Java_ru_teacher_helper_LocalAi_generateNative(JNIEnv* env,jobject,jbyteArray pat
             messages.emplace_back(std::move(role),std::move(text));
         }
         if(messages.back().first!="user")return nullptr;
-        auto out=generate(p,std::move(messages),threads,maxTokens,id);
+        jmethodID report=nullptr;
+        if(listener){
+            auto cls=env->GetObjectClass(listener);
+            report=env->GetMethodID(cls,"onTokens","(I)V");
+            env->DeleteLocalRef(cls);
+            if(env->ExceptionCheck())return nullptr;
+        }
+        auto out=generate(p,std::move(messages),threads,maxTokens,id,[&](int count){
+            if(report&&!env->ExceptionCheck())env->CallVoidMethod(listener,report,count);
+            if(env->ExceptionCheck())env->ExceptionClear();
+        });
         if(out.empty())return nullptr;
         auto result=env->NewByteArray(static_cast<jsize>(out.size()));
         if(result)env->SetByteArrayRegion(result,0,static_cast<jsize>(out.size()),reinterpret_cast<const jbyte*>(out.data()));

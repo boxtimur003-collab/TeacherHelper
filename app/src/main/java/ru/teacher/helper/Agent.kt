@@ -61,6 +61,17 @@ object Agent {
         return if (rules != null && !hintOnly) Solver.Result(rules.answer + "\n\n" + labeled, rules.details, rules.brief)
         else Solver.Result(labeled, rules?.details ?: "Модель Qwen 1.5B работает на устройстве без сети.")
     }
+    internal fun essay(ctx:Context, request:AiEssay.Request, operation:LocalAi.Request, status:(String)->Unit):ChatReply {
+        if(operation.cancelled)return ChatReply("Остановлено",false,true)
+        AiEssay.guard(request)?.let { return ChatReply(it,false,label="Сочинение · предварительная проверка") }
+        val prompt=AiEssay.prompt(request)
+        if(prompt.length>7200)return ChatReply("Исходник и сочинение не помещаются в локальный контекст. Сократите текст, не убирая нужные примеры.",false,true)
+        val reply=LocalAi.reply(ctx,prompt,emptyList(),operation,essayMode=true,status=status)
+        if(operation.cancelled)return ChatReply("Остановлено",false,true)
+        return if(reply.text!=null)ChatReply(AiEssay.result(request,reply.text),true,label=request.label()+" · черновик ИИ")
+        else ChatReply(reply.error?:"Не удалось проверить сочинение.",false,true)
+    }
+
     internal data class ChatReply(val text: String, val model: Boolean, val error: Boolean = false, val label: String = "")
 
     /**
@@ -70,7 +81,11 @@ object Agent {
     internal fun chat(ctx: Context, question: String, history: List<LocalAi.Message>, request: LocalAi.Request,
                       status: (String) -> Unit = {}): ChatReply {
         if (request.cancelled) return ChatReply("Остановлено", false, true)
-        AiPracticeDraft.build(question)?.let { draft -> return ChatReply(draft.text, model = false, label = draft.label) }
+        if(AiEssay.looksLikeRequest(question))return ChatReply("Для сочинения откройте «Сочинение №27» и вставьте исходный текст, проблему и при проверке свой ответ.",false,label="Сочинение ЕГЭ")
+        if(AiPracticeDraft.isCollectionRequest(question)) {
+            val draft=AiPracticeDraft.build(question)
+            return ChatReply(draft?.text?:"Не удалось подобрать задания из базы. Уточните тему или номер задания.",false,label=draft?.label?:"Проверенный банк приложения")
+        }
         val generation = Regex("(?iu)\\b(состав[а-яё]*|придум[а-яё]*|созда[а-яё]*|сгенер[а-яё]*)\\b").containsMatchIn(question)
         val evidence = if (!generation && Dict.ready) {
             val cleaned = clean(question)
@@ -98,7 +113,7 @@ object Agent {
             question.take(3000) + "\n\nПодсказки локальных правил (могут быть неполными):\n" + note.take(1100) +
                 "\nОбъясни ответ, не заменяя подтверждённые слова догадками."
         } else question
-        val generated = LocalAi.reply(ctx, prompt, history, request, status)
+        val generated = LocalAi.reply(ctx, prompt, history, request, status = status)
         if (request.cancelled) return ChatReply("Остановлено", false, true)
         if (generated.text != null) return ChatReply(generated.text, model = true, label = "Локальный ИИ · проверьте ответ")
         if (note != null) return ChatReply(note + "\n\n" + generated.error.orEmpty(), false, label = "Подсказки словарей и правил")

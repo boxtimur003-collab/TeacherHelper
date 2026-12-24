@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>TeacherHelper · Работа учителя</title>
+<style>
+:root{color-scheme:light dark;font:17px/1.6 system-ui,sans-serif}
+body { margin:0;padding:24px;min-height:100vh; box-sizing:border-box;display:grid;place-items:center;background:Canvas;color:CanvasText}
+main {max-width:520px;width:100%;padding:24px;border:1px solid GrayText;border-radius:20px;box-sizing:border-box}
+h1{font-size:1.55rem;line-height:1.25;margin:0 0 16px}
+a,button{display:block;width:100%;margin:12px 0;padding:12px;border:0;border-radius:12px;background:#416f64;color:white;font:inherit;font-weight:650;text-align:center;box-sizing:border-box;text-decoration:none}
+button{background:Canvas;color:CanvasText;border:1px solid GrayText}
+textarea{width:100%;box-sizing:border-box;min-height:70px;font-size:14px;overflow-wrap:anywhere;resize:vertical}
+small{display:block;opacity:.8}
+[hidden]{display:none}
+</style>
+</head>
+<body><main>
+<h1>Работа в TeacherHelper</h1>
+<p id="info">В этой ссылке содержатся только идентификаторы заданий. Ответы и личные данные не передаются.</p>
+<a id="open" hidden>Открыть в приложении</a>
+<a href="https://github.com/boxtimur003-collab/TeacherHelper/releases/latest">Установить актуальную версию TeacherHelper</a>
+<button id="copy" hidden>Скопировать ссылку</button>
+<textarea id="link" readonly hidden aria-label="Ссылка на работу"></textarea>
+<small id="status">Если приложение не открылось, скопируйте ссылку и в TeacherHelper выберите «Тесты → Открыть работу по ссылке».</small>
+</main>
+<script>
+'use strict';
+const fragment=location.hash;
+const valid=fragment.length<=5950 && /^#v1\/[A-Za-z0-9_-]+$/.test(fragment);
+if(valid){
+  const token=fragment.slice(4);
+  const local='teacherhelper://assignment/v1/'+token;
+  const full='https://boxtimur003-collab.github.io/TeacherHelper/share/#v1/'+token;
+  const open=document.getElementById('open');open.href=local;open.hidden=false;
+  const link=document.getElementById('link');link.value=full;link.hidden=false;
+  const copy=document.getElementById('copy');copy.hidden=false;
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(full);document.getElementById('status').textContent='Ссылка скопирована. Вставьте её в TeacherHelper.'}
+    catch(e){link.focus();link.select();document.getElementById('status').textContent='Выделите ссылку и скопируйте её вручную.'}
+  };
+}else{
+  document.getElementById('info').textContent='Ссылка отсутствует или не поддерживается. Попросите учителя отправить её повторно.';
+}
+</script>
+</body></html>
