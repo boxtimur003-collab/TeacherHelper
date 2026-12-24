@@ -70,7 +70,7 @@ PY
   adb shell input tap "$x" "$y"
 }
 function tap_scrolling() {
-  for n in 1 2 3 4; do
+  for n in $(seq 1 8); do
     if tap_label "$1"; then return 0; fi
     adb shell input swipe 500 1200 500 600 350
   done
@@ -86,21 +86,18 @@ wait_text 'Готовые темы';screenshot live-theme-picker
 tap_scrolling 'Океан'
 sleep 1
 adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'live:ocean'
+# The entire labeled row is a switch so tapping text and thumb both work.
 tap_scrolling 'Живые градиенты'
-# Some device trees merge the switch label into the enclosing row; tap the switch
-# itself if the label tap did not change it.
+for attempt in $(seq 1 10); do
+  if adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion" value="false"'; then break; fi
+  sleep 1
+done
 if ! adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion" value="false"'; then
   dump_ui
-  read -r sx sy < <(python3 - <<'PYSWITCH'
-import re,xml.etree.ElementTree as ET
-for n in ET.parse('ui-smoke/current.xml').getroot().iter('node'):
-    if n.get('class')=='android.widget.Switch':
-        a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds','')));print((a+c)//2,(b+d)//2);break
-PYSWITCH
-  )
-  adb shell input tap "$sx" "$sy";sleep 1
+  cat ui-smoke/current.xml
+  echo 'Live gradient preference did not turn off' >&2
+  exit 1
 fi
-adb shell "run-as $PKG cat shared_prefs/p.xml" | grep -q 'name="live_motion" value="false"'
 screenshot live-theme-static
 adb shell input keyevent 4;wait_text TeacherHelper;screenshot ocean-home
 adb shell am force-stop "$PKG";adb shell am start -n "$PKG/ru.teacher.helper.MainActivity"
