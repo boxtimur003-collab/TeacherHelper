@@ -30,11 +30,14 @@ small{display:block;opacity:.8}
 <script>
 'use strict';
 const fragment=location.hash;
-const valid=fragment.length<=5950 && /^#v1\/[A-Za-z0-9_-]+$/.test(fragment);
+const cloud=/^#v2\/[a-f0-9]{32}$/.test(fragment);
+const valid=cloud || (fragment.length<=5950 && /^#v1\/[A-Za-z0-9_-]+$/.test(fragment));
 if(valid){
   const token=fragment.slice(4);
-  const local='teacherhelper://assignment/v1/'+token;
-  const full='https://boxtimur003-collab.github.io/TeacherHelper/share/#v1/'+token;
+  const version=cloud?'v2':'v1';
+  const local='teacherhelper://assignment/'+version+'/'+token;
+  const full='https://boxtimur003-collab.github.io/TeacherHelper/share/#'+version+'/'+token;
+  if(cloud)document.getElementById('info').textContent='Личная работа. Войдите в TeacherHelper через назначенную учителем Google-почту. Ссылка не содержит ответов.';
   const open=document.getElementById('open');open.href=local;open.hidden=false;
   const link=document.getElementById('link');link.value=full;link.hidden=false;
   const copy=document.getElementById('copy');copy.hidden=false;

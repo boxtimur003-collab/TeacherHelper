@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
@@ -72,7 +73,7 @@ fun TeacherTheme(dark: Boolean, accent: String, wallpaper: String = "plain", fon
     val bg=wallpapers.firstOrNull{it.id==wallpaper}?.let{ if(dark)it.dark else it.light } ?: if(dark)Color(0xFF10121B) else Color(0xFFF7F7FC)
     val surface=if(dark)lerp(bg,Color.White,.055f) else lerp(bg,Color.White,.82f)
     val surfaceVariant=if(dark)lerp(bg,Color.White,.115f) else lerp(bg,Color(0xFFB5B5C4),.15f)
-    val colors = liveTheme(wallpaper)?.scheme() ?: if (dark) darkColorScheme(
+    val colors = liveTheme(wallpaper,dark)?.scheme() ?: if (dark) darkColorScheme(
         primary=darkPrimary, onPrimary=Color(0xFF14161B), primaryContainer=lerp(bg,darkPrimary,.23f),
         onPrimaryContainer=darkPrimary, secondary=Color(0xFFA7DAD1), secondaryContainer=lerp(bg,Color(0xFFA7DAD1),.18f),
         background=bg, onBackground=Color(0xFFF0EFF8), surface=surface, onSurface=Color(0xFFF0EFF8),
@@ -88,7 +89,7 @@ fun TeacherTheme(dark: Boolean, accent: String, wallpaper: String = "plain", fon
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * saneFontScale(fontScale))) {
         MaterialTheme(colorScheme=colors, shapes=Shapes(
-            small=RoundedCornerShape(12.dp), medium=RoundedCornerShape(16.dp), large=RoundedCornerShape(20.dp), extraLarge=RoundedCornerShape(24.dp)
+            small=RoundedCornerShape(8.dp), medium=RoundedCornerShape(12.dp), large=RoundedCornerShape(16.dp), extraLarge=RoundedCornerShape(20.dp)
         )) {
             Wallpaper(wallpaper,dark,liveMotion,content)
         }
@@ -106,7 +107,7 @@ private fun Wallpaper(id:String,dark:Boolean,liveMotion:Boolean,content:@Composa
         }
     }
     Box(Modifier.fillMaxSize().background(bg)){
-        val preset=liveTheme(id)
+        val preset=liveTheme(id,dark)
         val img=bitmap
         if(preset!=null){
             LivingBackdrop(preset,liveMotion,Modifier.matchParentSize())
@@ -145,9 +146,9 @@ fun TeacherIcon(id: Int, modifier: Modifier = Modifier.size(24.dp), selected: Bo
 @Composable
 internal fun SectionHeader(title: String, subtitle: String, onBack: ()->Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        FilledTonalIconButton(onClick=onBack, modifier=Modifier.semantics { contentDescription="Назад" }) { TeacherIcon(-1) }
+        IconButton(onClick=onBack, modifier=Modifier.semantics { contentDescription="Назад" }) { TeacherIcon(-1) }
         Column(Modifier.weight(1f)) {
-            Text(title, style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Bold)
+            Text(title, style=MaterialTheme.typography.titleLarge, fontWeight=FontWeight.SemiBold)
             if (subtitle.isNotBlank()) Text(subtitle, style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -156,54 +157,48 @@ internal fun SectionHeader(title: String, subtitle: String, onBack: ()->Unit) {
 @Composable
 fun Dashboard(ready: Boolean, progress: Int, error: String, update: Boolean, open: (Int) -> Unit, retry: ()->Unit) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp, vertical=14.dp), verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp, vertical=12.dp), verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("TeacherHelper", fontSize=26.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=(-1).sp)
-                Text("РУССКИЙ ЯЗЫК", fontSize=11.sp, fontWeight=FontWeight.SemiBold, letterSpacing=1.6.sp, color=colors.onSurfaceVariant)
+                Text("TeacherHelper", fontSize=25.sp, fontWeight=FontWeight.Bold, letterSpacing=(-.6).sp)
+                Text("Русский язык", style=MaterialTheme.typography.bodyMedium, color=colors.onSurfaceVariant)
             }
-            FilledTonalIconButton(onClick={open(1)}, modifier=Modifier.semantics { contentDescription="Настройки" }) { TeacherIcon(1) }
+            IconButton(onClick={open(1)}, modifier=Modifier.semantics { contentDescription="Настройки" }) { TeacherIcon(1) }
         }
-        Surface(shape=RoundedCornerShape(20.dp), color=colors.primaryContainer, modifier=Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(18.dp), verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Text("Учёба в твоём ритме", fontSize=22.sp, lineHeight=27.sp, fontWeight=FontWeight.Bold, color=colors.onPrimaryContainer)
-                    Text("Сфотографируй задание, проверь себя или составь свой вариант.", fontSize=13.sp, lineHeight=18.sp, color=colors.onPrimaryContainer)
-                    Surface(color=colors.surface.copy(alpha=.72f), shape=RoundedCornerShape(16.dp)) {
-                        Text(if(ready) "Словари готовы" else if(progress>0) "Подготовка словарей…" else "Словари доступны в мультитуле", Modifier.padding(horizontal=10.dp, vertical=5.dp), color=colors.onSurface, fontSize=11.sp)
-                    }
-                }
-                Box(Modifier.size(58.dp).background(colors.surface.copy(alpha=.7f), RoundedCornerShape(18.dp)), contentAlignment=Alignment.Center) { TeacherIcon(4, Modifier.size(30.dp), tint=colors.primary) }
-            }
-        }
-        if(!ready && progress>0 && error.isBlank()) LinearProgressIndicator(progress={progress.coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth().height(5.dp).clip(CircleShape))
+        TeacherAccountShortcut { open(1) }
         if(error.isNotBlank()) Card(colors=CardDefaults.cardColors(containerColor=colors.errorContainer)) {
             Column(Modifier.padding(12.dp)) { Text("Словари не загрузились: $error", color=colors.onErrorContainer); TextButton(onClick=retry){Text("Повторить")} }
+        }else if(!ready && progress>0){
+            Text("Подготовка словарей · $progress%",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+            LinearProgressIndicator(progress={progress.coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth().height(3.dp).clip(CircleShape))
         }
-        if(update) Surface(shape=RoundedCornerShape(16.dp),color=colors.primaryContainer,modifier=Modifier.fillMaxWidth().clickable { open(1) }) {
-            Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) { Text("Доступно обновление",modifier=Modifier.weight(1f),fontWeight=FontWeight.SemiBold);Text("Открыть ›",color=colors.primary) }
+        if(update) Surface(shape=RoundedCornerShape(12.dp),color=colors.primaryContainer,modifier=Modifier.fillMaxWidth().clickable { open(1) }) {
+            Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) { Text("Доступно обновление",modifier=Modifier.weight(1f),fontWeight=FontWeight.SemiBold);Text("Открыть ›",color=colors.primary) }
         }
-        Text("Инструменты",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-        FeatureCard(4,"Мультитул","Фото, текст и проверка по словарю", "БЕЗ ИНТЕРНЕТА",Lavender) {open(4)}
-        FeatureCard(16,"Подготовка","ОГЭ и ЕГЭ: задания, темы, варианты", "ПРАКТИКА",Teal){open(16)}
-        FeatureCard(17,"Конструктор учителя","Соберите вариант и ключ ответов", "МАТЕРИАЛЫ",Amber){open(17)}
-        FeatureCard(18,"ИИ-помощник","Отдельный чат, объяснения и идеи", "ЛОКАЛЬНЫЙ ИИ",Berry){open(18)}
-        Spacer(Modifier.height(6.dp))
+        Text("Учёба",style=MaterialTheme.typography.labelLarge,color=colors.onSurfaceVariant,modifier=Modifier.padding(top=6.dp))
+        // One quiet group, four fast routes, no redundant tag badges or marketing hero.
+        Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),colors=CardDefaults.cardColors(containerColor=colors.surface)){
+            FeatureRow(4,"Мультитул","Фото, текст и словари"){open(4)}
+            HorizontalDivider(Modifier.padding(start=68.dp),color=colors.outlineVariant)
+            FeatureRow(16,"Подготовка","ОГЭ, ЕГЭ и тренировки"){open(16)}
+            HorizontalDivider(Modifier.padding(start=68.dp),color=colors.outlineVariant)
+            FeatureRow(17,"Конструктор учителя","Составить свой вариант"){open(17)}
+            HorizontalDivider(Modifier.padding(start=68.dp),color=colors.outlineVariant)
+            FeatureRow(18,"ИИ-помощник","Локальный чат и объяснения"){open(18)}
+        }
+        Text(if(ready) "Словари готовы · доступны без интернета" else "Словари открываются при входе в мультитул",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,modifier=Modifier.padding(horizontal=4.dp))
     }
 }
 
 @Composable
-private fun FeatureCard(id: Int,title: String,description: String,tag: String,accent: Color,onClick: ()->Unit) {
+internal fun FeatureRow(id:Int,title:String,description:String,onClick:()->Unit){
     val colors=MaterialTheme.colorScheme
-    OutlinedCard(onClick=onClick,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(21.dp),colors=CardDefaults.outlinedCardColors(containerColor=colors.surface)) {
-        Row(Modifier.padding(15.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)) {
-            Box(Modifier.size(54.dp).clip(RoundedCornerShape(16.dp)).background(accent.copy(alpha=.14f)),contentAlignment=Alignment.Center){ TeacherIcon(id,Modifier.size(27.dp),tint=if (colors.background.red < .3f) colors.onSurface else accent) }
-            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Text(tag,fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=.9.sp,color=colors.onSurfaceVariant)
-                Text(title,fontSize=19.sp,fontWeight=FontWeight.Bold)
-                Text(description,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-            }
-            Text("›",fontSize=27.sp,color=colors.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth().clickable(onClick=onClick).padding(horizontal=14.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        Box(Modifier.size(42.dp).clip(RoundedCornerShape(11.dp)).background(colors.primaryContainer),contentAlignment=Alignment.Center){ TeacherIcon(id,Modifier.size(24.dp),tint=colors.primary) }
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+            Text(description,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
         }
+        TeacherIcon(-1,Modifier.size(18.dp).graphicsLayer { rotationZ=180f },tint=colors.onSurfaceVariant)
     }
 }

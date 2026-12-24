@@ -120,21 +120,22 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
             finally {cleaning=false}
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-        SectionHeader("Настройки","Управляйте приложением",onBack)
-        Text("Внешний вид",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        SectionHeader("Настройки","",onBack)
+        TeacherAccountCard()
+        Text("Внешний вид",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
         Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.surface)) {
-            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                LiveThemePicker(wallpaper,onWallpaper)
-                SettingSwitch("Живые градиенты","Мягкое движение; отключается в энергосбережении и при выключенных переходах",liveMotion,onLiveMotion)
-                HorizontalDivider(color=colors.outlineVariant)
-                if(liveTheme(wallpaper)==null){
-                Text("Тема",fontWeight=FontWeight.SemiBold)
+            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("Режим",fontWeight=FontWeight.Medium)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf("system" to "Системная","light" to "Светлая","dark" to "Тёмная").forEach {(value,name)->
                         FilterChip(selected=theme==value,onClick={onTheme(value)},label={Text(name)})
                     }
                 }
+                HorizontalDivider(color=colors.outlineVariant)
+                LiveThemePicker(wallpaper,onWallpaper,prefs.customWallpaper)
+                if(liveTheme(wallpaper)!=null) SettingSwitch("Живые градиенты","Мягкие частицы и движение фона",liveMotion,onLiveMotion)
+                if(liveTheme(wallpaper)==null){
                 HorizontalDivider(color=colors.outlineVariant)
                 Text("Акцент",fontWeight=FontWeight.SemiBold)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -142,7 +143,6 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                 }
                 HorizontalDivider(color=colors.outlineVariant)
                 Text("Фон",fontWeight=FontWeight.SemiBold)
-                Text("Мягкие оттенки в светлой и тёмной темах.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     wallpapers.forEach{ palette ->
                         FilterChip(selected=wallpaper==palette.id,onClick={onWallpaper(palette.id)},
@@ -160,6 +160,7 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                             wallpaperBusy=true
                             withContext(Dispatchers.IO){PersonalWallpaper.remove(ctx.applicationContext)}
                             hasCustom=false;if(wallpaper.startsWith("photo:"))onWallpaper("plain")
+                            if(prefs.customWallpaper.startsWith("photo:"))prefs.customWallpaper="plain"
                             wallpaperStatus="Фото удалено";wallpaperBusy=false
                         }
                     },enabled=!wallpaperBusy){Text("Убрать фото")}
@@ -172,21 +173,19 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                     Text("${(slider*100).roundToInt()}%")
                 }
                 Slider(value=slider,onValueChange={slider=it},onValueChangeFinished={onFontScale(slider)},valueRange=.85f..1.3f,steps=8)
-                Text("Пример текста: подготовка к экзамену",style=MaterialTheme.typography.bodyMedium)
-                Text("Размер применяется ко всему приложению с учётом системных настроек.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-                TextButton(onClick={slider=1f;onFontScale(1f)}){Text("Вернуть обычный размер")}
+                if(slider!=1f)TextButton(onClick={slider=1f;onFontScale(1f)}){Text("Вернуть обычный размер")}
                 HorizontalDivider(color=colors.outlineVariant)
-                SettingSwitch("Плавные переходы","Отключите для более быстрого переключения",motion,onMotion)
+                SettingSwitch("Плавные переходы","Анимация экранов и фона",motion,onMotion)
             }
         }
-        Text("Локальный ИИ",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        Text("Локальный ИИ",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
         Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.surface)){
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 SettingSwitch("Ответы ИИ в фоне","Продолжает подготовку ответа после перехода на другой экран",aiBackground,onAiBackground)
-                Text("Уведомления о готовности зависят от разрешения Android; принудительная остановка может прервать ответ.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                Text("Уведомления зависят от разрешения Android.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
             }
         }
-        Text("Обновления",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        Text("Обновления",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
         Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.surface)){
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){
@@ -218,7 +217,7 @@ fun NewSettingsScreen(prefs: Prefs, update: UpdateInfo?, onUpdate: (UpdateInfo?)
                 }
             }
         }
-        Text("Конфиденциальность",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        Text("Конфиденциальность",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
         Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=colors.surface)){
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Работа на устройстве",fontWeight=FontWeight.SemiBold)

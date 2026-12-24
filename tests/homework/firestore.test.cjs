@@ -1,0 +1,41 @@
+const fs=require("node:fs");
+const assert=require("node:assert/strict");
+const {initializeTestEnvironment,assertFails,assertSucceeds}=require("@firebase/rules-unit-testing");
+const {doc,setDoc,getDoc,updateDoc,deleteDoc,collection,getDocs,query,where,serverTimestamp}=require("firebase/firestore");
+(async()=>{
+  const env=await initializeTestEnvironment({projectId:"demo-teacher-homework",firestore:{rules:fs.readFileSync("firestore.rules","utf8")}});
+  try {
+    await env.clearFirestore();
+    const getDb=(uid,email,verified=true)=>env.authenticatedContext(uid,{email,email_verified:verified}).firestore();
+    const teacher=getDb("teacher","teacher@example.test"), student=getDb("student","student@example.test"), stranger=getDb("other","other@example.test"), bad=getDb("unverified","student@example.test",false), guest=env.unauthenticatedContext().firestore();
+    const coll="teacherAssignments", id="0123456789abcdef0123456789abcdef";
+    const ref=d=>doc(d,coll,id);
+    const item={teacherUid:"teacher",studentEmail:"student@example.test",title:"Контрольная",link:"https://boxtimur003-collab.github.io/TeacherHelper/share/#v1/abc",explain:true,status:"new",report:"",feedback:"",createdAt:serverTimestamp(),submittedAt:null,reviewedAt:null};
+    await assertFails(setDoc(ref(stranger),item));
+    await assertFails(setDoc(ref(teacher),{...item,report:"forged"}));
+    await assertSucceeds(setDoc(ref(teacher),item));
+    for (const d of [stranger,bad,guest]) await assertFails(getDoc(ref(d)));
+    await assertSucceeds(getDoc(ref(teacher)));await assertSucceeds(getDoc(ref(student)));
+    await assertSucceeds(getDocs(query(collection(teacher,coll),where("teacherUid","==","teacher"))));
+    await assertSucceeds(getDocs(query(collection(student,coll),where("studentEmail","==","student@example.test"))));
+    await assertFails(getDocs(collection(stranger,coll)));
+    await assertFails(getDocs(query(collection(stranger,coll),where("studentEmail","==","student@example.test"))));
+    await assertFails(updateDoc(ref(student),{studentEmail:"other@example.test"}));
+    await assertFails(updateDoc(ref(teacher),{status:"reviewed",feedback:"too early",reviewedAt:serverTimestamp()}));
+    await assertFails(updateDoc(ref(teacher),{status:"submitted",report:"fake answer",submittedAt:serverTimestamp()}));
+    await assertFails(updateDoc(ref(student),{status:"submitted",report:"",submittedAt:serverTimestamp()}));
+    const report=JSON.stringify({answers:[{id:"EGE4-1",answer:"1",explanation:"Правило"}],written:[]});
+    await assertSucceeds(updateDoc(ref(student),{status:"submitted",report,submittedAt:serverTimestamp()}));
+    assert.equal((await getDoc(ref(teacher))).data().report,report);
+    await assertFails(updateDoc(ref(student),{report:"edited"}));
+    await assertFails(updateDoc(ref(teacher),{report:"edited"}));
+    await assertFails(updateDoc(ref(student),{status:"reviewed",feedback:"self grade",reviewedAt:serverTimestamp()}));
+    await assertFails(deleteDoc(ref(teacher)));
+    await assertSucceeds(updateDoc(ref(teacher),{status:"reviewed",feedback:"Хорошо",reviewedAt:serverTimestamp()}));
+    assert.equal((await getDoc(ref(student))).data().feedback,"Хорошо");
+    await assertFails(updateDoc(ref(teacher),{feedback:"overwrite"}));
+    const second=doc(teacher,coll,"abcdef0123456789abcdef0123456789");
+    await assertSucceeds(setDoc(second,item));await assertSucceeds(deleteDoc(second));
+    console.log("Firestore emulator: create, recipient/teacher read, constrained queries, unverified/stranger denial, immutable submission and reviewed feedback passed.");
+  }finally{await env.cleanup()}
+})().catch(err=>{console.error(err);process.exit(1)});

@@ -21,7 +21,17 @@ internal object AssignmentLink {
     private const val MAX_QUESTIONS = 120
     private val ID = Regex("[A-Za-z0-9._:-]{1,120}")
 
-    fun looksLikeLink(value: String): Boolean = token(value) != null
+    fun looksLikeLink(value: String): Boolean = token(value) != null || validCloudLink(value)
+
+    private fun validCloudLink(value:String):Boolean {
+        val text=value.trim()
+        val prefix=when {
+            text.startsWith("teacherhelper://assignment/v2/")->"teacherhelper://assignment/v2/"
+            text.startsWith("https://boxtimur003-collab.github.io/TeacherHelper/share/#v2/")->"https://boxtimur003-collab.github.io/TeacherHelper/share/#v2/"
+            else -> return false
+        }
+        return text.removePrefix(prefix).matches(Regex("[a-f0-9]{32}"))
+    }
 
     private fun token(value: String): String? {
         val text = value.trim()

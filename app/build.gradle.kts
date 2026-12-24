@@ -27,6 +27,7 @@ android {
         versionName = "1.0.$runNumber"
         manifestPlaceholders["appLabel"] = if (qa) "TeacherHelper QA" else "Помощник учителя"
         // Сборка запоминает коммит и репозиторий, из которых сделана
+        buildConfigField("boolean", "AUTH_ENABLED", (!qa).toString())
         buildConfigField("String", "GIT_SHA", "\"${System.getenv("GITHUB_SHA") ?: "local"}\"")
         buildConfigField("String", "DEFAULT_REPO", "\"${if (qa) "" else (System.getenv("GITHUB_REPOSITORY") ?: "")}\"")
     }
@@ -59,6 +60,12 @@ android {
 }
 
 dependencies {
+    implementation("com.google.firebase:firebase-firestore:25.1.1")
+    implementation("com.google.firebase:firebase-auth:23.1.0")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.exifinterface:exifinterface:1.3.7")

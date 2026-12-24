@@ -51,8 +51,15 @@ class Prefs(ctx: Context) {
         get() = p.getBoolean("motion", true)
         set(v) { p.edit().putBoolean("motion", v).apply() }
     var wallpaper: String
-        get() = p.getString("wallpaper", "plain") ?: "plain"
-        set(v) { p.edit().putString("wallpaper", v).apply() }
+        get() = canonicalThemeKey(p.getString("wallpaper", "live:classic") ?: "live:classic")
+        set(v) {
+            val key=canonicalThemeKey(v)
+            val custom=if(key.startsWith("live:"))customWallpaper else key
+            p.edit().putString("wallpaper",key).putString("custom_wallpaper",custom).apply()
+        }
+    var customWallpaper: String
+        get() = p.getString("custom_wallpaper", null) ?: wallpaper.takeUnless { it.startsWith("live:") } ?: "plain"
+        set(v) { p.edit().putString("custom_wallpaper",v.takeUnless { it.startsWith("live:") } ?: "plain").apply() }
     var fontScale: Float
         get() = p.getFloat("font_scale", 1f).coerceIn(.85f, 1.3f)
         set(v) { p.edit().putFloat("font_scale", v.coerceIn(.85f, 1.3f)).apply() }
@@ -125,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TeacherAccount.initialize()
         AiChatController.initialize(this)
         handleIntent(intent)
         enableEdgeToEdge()
@@ -137,7 +145,7 @@ class MainActivity : ComponentActivity() {
             var fontScale by rememberSaveable { mutableFloatStateOf(prefs.fontScale) }
             var aiBackground by rememberSaveable { mutableStateOf(prefs.aiBackground) }
             var liveMotion by rememberSaveable { mutableStateOf(prefs.liveMotion) }
-            val dark = liveTheme(wallpaper)?.dark ?: when (theme) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+            val dark = when (theme) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !dark
@@ -153,7 +161,7 @@ class MainActivity : ComponentActivity() {
                     { prefs.wallpaper = it; wallpaper = it },
                     { prefs.fontScale = it; fontScale = prefs.fontScale },
                     { prefs.aiBackground = it; aiBackground = it },
-                    openAi, incomingAssignment, { incomingAssignment=null;intent.data=null }, liveMotion, { prefs.liveMotion=it;liveMotion=it })
+                    openAi, incomingAssignment, { incomingAssignment=null;intent.data=null }, liveMotion, { prefs.liveMotion=it;liveMotion=it }, transitionsEnabled=activeForMotion && systemAllowsMotion && motion)
             }
         }
     }
@@ -167,7 +175,7 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
         onTheme: (String) -> Unit, onAccent: (String) -> Unit, onMotion: (Boolean) -> Unit, openUpdates: Int = 0,
         wallpaper: String = "plain", fontScale: Float = 1f, aiBackground: Boolean = true,
         onWallpaper: (String)->Unit = {}, onFontScale: (Float)->Unit = {}, onAiBackground: (Boolean)->Unit = {},
-        openAi: Int = 0, incomingAssignment: String? = null, onAssignmentConsumed: ()->Unit = {}, liveMotion:Boolean=true, onLiveMotion:(Boolean)->Unit={}) {
+        openAi: Int = 0, incomingAssignment: String? = null, onAssignmentConsumed: ()->Unit = {}, liveMotion:Boolean=true, onLiveMotion:(Boolean)->Unit={}, transitionsEnabled:Boolean=motion) {
     val ctx = LocalContext.current
     var screen by rememberSaveable { mutableStateOf(if(openUpdates>0)1 else 0) }
     LaunchedEffect(openUpdates) { if(openUpdates>0) screen=1 }
@@ -219,7 +227,7 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
         bottomBar = {
             // Avoid hiding the active editor behind the keyboard. Every detail page has Back.
             if (screen in tabs.map { it.first } && !(screen==16 && examActive) && WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0) {
-                NavigationBar(tonalElevation = 3.dp, containerColor = MaterialTheme.colorScheme.surface,
+                NavigationBar(tonalElevation = 0.dp, containerColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.pointerInput(screen) {
                         var dx = 0f
                         detectHorizontalDragGestures(onDragStart = { dx = 0f }, onDragEnd = {
@@ -232,7 +240,12 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
                     tabs.forEach { (id, label) -> NavigationBarItem(
                         selected = screen == id, onClick = { screen = id },
                         icon = { TeacherIcon(id, selected = screen == id) }, label = { Text(label, maxLines = 1) },
-                        alwaysShowLabel = true
+                        alwaysShowLabel = true,
+                        colors=NavigationBarItemDefaults.colors(
+                            selectedIconColor=MaterialTheme.colorScheme.primary,
+                            selectedTextColor=MaterialTheme.colorScheme.primary,
+                            indicatorColor=MaterialTheme.colorScheme.primaryContainer
+                        )
                     ) }
                 }
             }
@@ -241,11 +254,15 @@ fun App(prefs: Prefs, theme: String, accent: String, motion: Boolean,
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             // Animate the incoming section without composing two heavy pages together.
             val alpha=remember { Animatable(1f) }
-            LaunchedEffect(screen,motion) {
-                if(motion) { alpha.snapTo(.86f);alpha.animateTo(1f,tween(140)) }
+            LaunchedEffect(screen,transitionsEnabled) {
+                if(transitionsEnabled) { alpha.snapTo(.88f);alpha.animateTo(1f,tween(220)) }
                 else alpha.snapTo(1f)
             }
-            Box(Modifier.fillMaxSize().graphicsLayer { this.alpha=alpha.value }) {
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                val value=alpha.value
+                this.alpha=value
+                translationY=(1f-value)*36.dp.toPx()
+            }) {
                 val route=screen
                 holder.SaveableStateProvider(route) {
                     when (route) {

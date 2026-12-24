@@ -20,6 +20,12 @@ fun main(){
     check(!AssignmentLink.looksLikeLink("https://evil.example/TeacherHelper/share/#v1/"+link.substringAfterLast('/')))
     check(!AssignmentLink.looksLikeLink("teacherhelper://assignment/v2/"+link.substringAfterLast('/')))
     check(!AssignmentLink.looksLikeLink(scheme+"?redirect=https://example.com"))
+    val cloud="a123456789012345678901234567890c"
+    check(AssignmentLink.looksLikeLink("teacherhelper://assignment/v2/"+cloud))
+    check(AssignmentLink.looksLikeLink("https://boxtimur003-collab.github.io/TeacherHelper/share/#v2/"+cloud))
+    check(!AssignmentLink.looksLikeLink("teacherhelper://assignment/v2/"+cloud+"?query=1"))
+    check(!AssignmentLink.looksLikeLink("teacherhelper://assignment/v2/"+cloud.dropLast(1)))
+    rejected{AssignmentLink.decode("teacherhelper://assignment/v2/"+cloud){null}}
     rejected{AssignmentLink.decode(link){null}}
     rejected{AssignmentLink.decode(link){byId[it]?.copy(prompt="Изменённый вопрос")}}
     rejected{AssignmentLink.encode(exam,listOf(questions.first(),questions.first()))}

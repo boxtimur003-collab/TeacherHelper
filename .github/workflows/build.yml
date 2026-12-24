@@ -2,7 +2,7 @@ name: Build TeacherHelper
 
 on:
   push:
-    branches: [main, teacher-live-themes]
+    branches: [main, teacher-connected-qa]
   workflow_dispatch:
 
 permissions:
@@ -23,6 +23,19 @@ jobs:
       TEACHER_EMBED_MODEL: '0'
     steps:
       - uses: actions/checkout@v4
+      - name: Materialize reviewed source patch on QA branch
+        if: github.ref == 'refs/heads/teacher-connected-qa'
+        shell: bash
+        run: |
+          if [ -f teacher-connected.patch ]; then
+            git apply --check teacher-connected.patch
+            git apply --index teacher-connected.patch
+            git rm teacher-connected.patch
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Materialize TeacherHelper redesign, accounts and assignments"
+            git push origin HEAD:teacher-connected-qa
+          fi
       - name: Verify live theme contrast
         run: python3 tools/test-live-themes.py
       - uses: actions/setup-java@v4
@@ -85,11 +98,13 @@ jobs:
 
   ui-smoke:
     needs: build
-    if: github.ref == 'refs/heads/teacher-live-themes'
+    if: github.ref == 'refs/heads/teacher-connected-qa'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Match source used by QA build
+        run: if [ -f teacher-connected.patch ]; then git apply teacher-connected.patch; fi
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
@@ -190,7 +205,7 @@ jobs:
           body: |
             sha: ${{ github.sha }}
             Android 9+ (API 28+) — rotated signing key with verified lineage.
-            Nine live themes with animated gradients, accessible palette previews and a battery-saving static mode. Exam bank, assignment links, optional local Qwen and differential updates preserved.
+            Ten Timor Launcher themes in light and dark modes; compact interface, optional Google account, private teacher/student assignments, explanations, teacher feedback, PDF printing, searchable theory and preserved offline functions.
           files: release-files/*
           fail_on_unmatched_files: true
           make_latest: true
