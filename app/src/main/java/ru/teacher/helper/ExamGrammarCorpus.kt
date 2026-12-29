@@ -510,7 +510,53 @@ internal object ExamGrammarCorpus {
         """)
     )
 
+    /**
+     * FIPI navigator (2026, pp. 4–5; 2027 Russian-language specification unchanged)
+     * treats cause and explanation in an asyndetic complex sentence as one group
+     * for colon/dash analysis. The old R and C labels distinguish the meaning,
+     * not the punctuation rule. Keep the shared source texts unchanged because
+     * OGE matching exercises also use them. Only eight EGE21 records are corrected.
+     *
+     * https://doc.fipi.ru/navigator-podgotovki/navigator-ege/2026/ru-6-punktuacija.pdf
+     * https://doc.fipi.ru/ege/demoversii-specifikacii-kodifikatory/2027/Izmeneniya_KIM_EGE_2027.pdf
+     */
+    private data class ColonDistractor(val position:Int,val sentence:String,val explanation:String)
+    private val colonDistractors=mapOf(
+        13 to ColonDistractor(4,"Маршрут изменится из-за ремонта моста.",
+            "Простое предложение с обстоятельством причины; двоеточия нет."),
+        16 to ColonDistractor(3,"Подъём на верхний этаж был закрыт из-за ремонтных работ.",
+            "Одна грамматическая основа и обстоятельство причины; двоеточия нет."),
+        17 to ColonDistractor(5,"Опыт перенесли на завтра из-за отсутствия раствора.",
+            "Простое неопределённо-личное предложение; нет двоеточия."),
+        20 to ColonDistractor(5,"Двери открыли раньше из-за очереди у входа.",
+            "Простое неопределённо-личное предложение с обстоятельством причины; двоеточия нет.")
+    )
+    private fun correctedColonExercise(number:Int,text:PText):ExamQuestion {
+        require(number in 13..20 && text.sign=="двоеточие")
+        val replacement=colonDistractors[number]
+        val lines=text.lines.mapIndexed { i,line->
+            if(replacement!=null && i+1==replacement.position)PLine("N",replacement.sentence) else line
+        }
+        require(lines.all{line->if(line.code=="N") ':' !in line.text
+            else punctuationRules.getValue(line.code).sign=="двоеточие" && ':' in line.text})
+        val repeated=lines.withIndex().filter{it.value.code!="N"}.groupBy{
+            when(it.value.code){"R","C"->"BSP";else->it.value.code}
+        }.filterValues{it.size>1}
+        require(repeated.size==1)
+        val code=repeated.keys.single()
+        val key=repeated.values.single().joinToString(""){(it.index+1).toString()}
+        val label=if(code=="BSP")"двоеточие между частями бессоюзного сложного предложения" else punctuationRules.getValue(code).short
+        val note="Одинаковое правило: $label.\n"+
+            lines.mapIndexed{j,line->
+                "${j+1}) "+if(line.code=="N")requireNotNull(replacement).explanation else punctuationRules.getValue(line.code).full
+            }.joinToString("\n")
+        return ExamQuestion("grammar-ege-21-$number",ExamKind.EGE,21,
+            "Укажите номера предложений, в которых двоеточие ставится по одному и тому же пунктуационному правилу.",
+            lines.map{it.text},key,note,multi=true)
+    }
+
     private fun punctuationExercises():List<ExamQuestion> = punctuationTexts.mapIndexed{i,text->
+        if(text.sign=="двоеточие")return@mapIndexed correctedColonExercise(i+1,text)
         require(text.lines.all{punctuationRules.getValue(it.code).sign==text.sign})
         val repeated=text.lines.withIndex().groupBy{it.value.code}.filterValues{it.size>1}
         require(repeated.size==1)

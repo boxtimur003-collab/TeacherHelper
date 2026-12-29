@@ -399,7 +399,24 @@ object ExamBank {
         ExamTextCorpus.all + ExamLanguageCorpus.all + ExamPunctuationCorpus.all + ExamSpeechCorpus.all + ExamGrammarCorpus.questions + ExamOgeSpellingCorpus.questions + ExamOrthographyCorpus.questions() + ExamWordCorpus.stressQuestions() + ExamWordCorpus.prefixQuestions() +
             ExamWordCorpus.nnQuestions() +
             ExamWordCorpus.sameLetterQuestions(11,StudyCorpus.suffixes,"суффиксах, кроме суффиксов причастий",100) +
-            ExamWordCorpus.sameLetterQuestions(12,StudyCorpus.verbs.filter{it.answer!="ё"},"личных окончаниях глаголов и суффиксах причастий",100)
+            ExamWordCorpus.sameLetterQuestions(12,StudyCorpus.verbs.filter{it.answer!="ё"},"личных окончаниях глаголов и суффиксах причастий",100) +
+            ExamLanguageCorpus.additionalOgeForms +
+            ExamOgePunctuationMatchingCorpus.questions +
+            ExamEgePunctuationMatchingCorpus.questions +
+            ExamOge4ExtendedCorpus.questions +
+            ExamEgeIntroTextCorpus.questions +
+            ExamEge21ExtendedCorpus.questions +
+            ExamEgeIntroExtendedCorpus.questions +
+            ExamOgeLinkedTextCorpus.questions +
+            ExamEgeMainTextCorpus.questions +
+            ExamEgeMainExtendedCorpus.questions +
+            ExamOgeLinkedExtendedCorpus.questions +
+            ExamEgeIntroSupplementCorpus.questions +
+            ExamOgeLinkedV4Corpus.questions +
+            ExamEgeMainSupplementCorpus.questions +
+            ExamOgeLinkedV5Corpus.questions +
+            ExamEgeMainFurtherCorpus.questions +
+            ExamEgeIntroFurtherCorpus.questions
     }
     @Volatile private var prepared:List<ExamQuestion>?=null
     private val source=lazy {
@@ -458,24 +475,106 @@ object ExamBank {
         return List(variantCount){i->(linked[i]+pools.flatMap{it[i]}).sortedBy{it.number}}
     }
     fun worksheet(exam: ExamKind, variant: List<ExamQuestion>, title: String, includeNotes: Boolean = false): Pair<String, String> {
+        val full=isFullTest(exam,variant)
+        val fullOge=full&&exam==ExamKind.OGE
+        val printable=if(fullOge)variant.sortedBy{it.number} else variant
+        val writing=writingTasks(exam,variant)
+        fun StringBuilder.studentWriting(w:ExamWritingTask){
+            appendLine("№${w.number}. ${w.title}");appendLine(w.prompt)
+            if(w.number!=1)w.sourceText?.let{appendLine(it)}
+            appendLine()
+        }
+        fun StringBuilder.teacherWriting(w:ExamWritingTask){
+            appendLine("№${w.number}. Проверяется учителем.")
+            if(w.number==1)w.sourceText?.let{appendLine(it)}
+        }
         val paper = buildString {
             appendLine("$title • ${exam.label} • Русский язык")
-            appendLine(if(isFullTest(exam,variant)) "Авторский вариант по структуре экзамена" else "Авторская тематическая работа")
+            appendLine(if(full) "Авторский вариант по структуре экзамена" else "Авторская тематическая работа")
             appendLine()
-            variant.forEachIndexed { index, q ->
-                appendLine("${index + 1}. [№ ${q.number}] ${q.display()}")
+            // The full OGE starts with task 1 (exposition instruction, never its teacher source).
+            if(fullOge)writing.filter{it.number==1}.forEach{studentWriting(it)}
+            printable.forEachIndexed { index, q ->
+                val displayedNumber=if(fullOge)q.number else index+1
+                appendLine("$displayedNumber. [№ ${q.number}] ${q.display()}")
                 appendLine("\nОтвет: _____________________\n")
             }
-            writingTasks(exam,variant).forEach { w->appendLine("№${w.number}. ${w.title}");appendLine(w.prompt);if(w.number!=1)w.sourceText?.let{appendLine(it)};appendLine() }
+            writing.filterNot{fullOge&&it.number==1}.forEach{studentWriting(it)}
         }.trim()
         val key = buildString {
             appendLine("Ключи: $title • ${exam.label}")
-            variant.forEachIndexed { index, q ->
-                appendLine("${index + 1}. ${q.answer}" + if (q.alternatives.isEmpty()) "" else " (также: ${q.alternatives.joinToString(" / ")})")
+            if(fullOge)writing.filter{it.number==1}.forEach{teacherWriting(it)}
+            printable.forEachIndexed { index, q ->
+                val displayedNumber=if(fullOge)q.number else index+1
+                appendLine("$displayedNumber. ${q.answer}" + if (q.alternatives.isEmpty()) "" else " (также: ${q.alternatives.joinToString(" / ")})")
                 if (includeNotes) appendLine(q.explanation())
             }
-            writingTasks(exam,variant).forEach{w->appendLine("№${w.number}. Проверяется учителем.");if(w.number==1)w.sourceText?.let{appendLine(it)}}
+            writing.filterNot{fullOge&&it.number==1}.forEach{teacherWriting(it)}
         }.trim()
         return paper to key
+    }
+}
+
+/** A worksheet preview belongs to the exact variant and notes selection that produced it.
+ * The displayed text and explicit print action use the same validated document. */
+internal data class ExamPrintDocument(val title:String,val text:String)
+internal data class ExamWorksheetPreview(
+    val exam:ExamKind,
+    val variantIndex:Int,
+    val includeNotes:Boolean,
+    val text:Pair<String,String>
+){
+    fun documentFor(title:String,exam:ExamKind,currentIndex:Int,currentNotes:Boolean,keys:Boolean):ExamPrintDocument? {
+        if(this.exam!=exam||variantIndex!=currentIndex||includeNotes!=currentNotes||currentIndex<0)return null
+        val selected=if(keys)text.second else text.first
+        if(selected.isBlank())return null
+        return ExamPrintDocument("$title — ${exam.label} — вариант ${currentIndex+1} — ${if(keys)"ключи" else "задания"}",selected)
+    }
+}
+
+
+/** Official task numbers apply only to a full linked variant.
+ * Review written answers by canonical task order; the immutable transport has no task IDs.
+ * If its length disagrees, never guess which task a payload belongs to. */
+internal class ExamResultPresentation(private val questions:List<ExamQuestion>, variant:Boolean) {
+    val full=variant && questions.firstOrNull()?.let { ExamBank.isFullTest(it.exam,questions) } == true
+    val writing=if(full) ExamBank.writingTasks(questions.first().exam,questions) else emptyList()
+    fun number(index:Int):Int=if(full)questions[index].number else index+1
+    fun detailLabel(index:Int):String=if(full)"№ ${number(index)}" else "${number(index)}. № ${questions[index].number}"
+    fun writtenReview(answers:List<String>):WrittenReview {
+        val matched=answers.size==writing.size
+        val rows=writing.mapIndexed { i,w ->
+            WrittenReviewRow(w.number,w.title,if(matched)answers[i] else null,answers.isEmpty())
+        }
+        return WrittenReview(rows,if(matched)emptyList()else answers.toList(),!matched)
+    }
+}
+internal data class WrittenReviewRow(val number:Int,val title:String,val answer:String?,val noPayload:Boolean) {
+    fun displayedAnswer():String=when {
+        answer==null && noPayload -> "Ответ не передан"
+        answer==null -> "Ответ не сопоставлен"
+        answer.isBlank() -> "Нет ответа"
+        else -> answer
+    }
+}
+internal data class WrittenReview(val rows:List<WrittenReviewRow>,val unmatched:List<String>,val malformed:Boolean)
+
+/** Current-cycle progress, not a score. Read and publish synchronously on the
+ * calling UI thread, so a completed attempt is visible before result navigation.
+ * The Android adapter uses SharedPreferences.apply() for asynchronous disk IO. */
+internal object ExamProgress {
+    private fun next(old:Set<String>,pool:Set<String>,answered:Set<String>):Set<String> =
+        if(answered.isEmpty())old else (if(pool.all{it in old})old-pool else old)+answered
+
+    fun recordCompleted(exam:ExamKind,studyId:String,answered:List<ExamQuestion>,
+                        read:()->Set<String>,publish:(Set<String>)->Unit) {
+        if(answered.isEmpty())return
+        var seen=read()
+        if(studyId.isBlank()){
+            answered.groupBy{it.number}.forEach{(number,questions)->
+                seen=next(seen,ExamBank.pool(exam,number).map{it.id}.toSet(),questions.map{it.id}.toSet())
+            }
+        }else seen=next(seen,ExamBank.studyPool(studyId).map{it.id}.toSet(),answered.map{it.id}.toSet())
+        publish(seen)
     }
 }

@@ -121,6 +121,9 @@ object Dict {
     private lateinit var stress: SortedFile
     private lateinit var freqs: SortedFile
     private lateinit var morph: SortedFile
+    // Optional full morphology; memory-mapped, never copied or decompressed at startup.
+    internal var morphologyData: MappedByteBuffer? = null
+        private set
     @Volatile
     var ready = false
         private set
@@ -179,6 +182,17 @@ object Dict {
         onProgress(85)
         freqs = SortedFile(map("freq.txt"))
         morph = SortedFile(map("morph.txt"))
+        // Missing/unsupported/compressed supplementary asset must not break ordinary dictionaries.
+        morphologyData = try {
+            ctx.assets.openFd("morphology-v1.morph").use { fd ->
+                if(fd.declaredLength != 7494174L) null else
+                    FileInputStream(fd.fileDescriptor).use { stream ->
+                        stream.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
+                    }
+            }
+        } catch (_: java.io.IOException) { null }
+          catch (_: IllegalArgumentException) { null }
+          catch (_: SecurityException) { null }
         ready = true
         onProgress(100)
     }

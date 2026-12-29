@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,15 +113,13 @@ private fun ExamTopicRow(topic: ExamTopic, count: String, onClick: () -> Unit) {
 private fun readSeen(context: Context, exam: ExamKind): Set<String> =
     context.getSharedPreferences("exam_progress_v1", Context.MODE_PRIVATE).getStringSet(exam.name, emptySet()).orEmpty().toSet()
 
-private fun writeSeen(context: Context, exam: ExamKind, questions: List<ExamQuestion>) {
-    if (questions.isEmpty()) return
-    var seen = readSeen(context, exam)
-    questions.groupBy { it.number }.forEach { (number, answered) ->
-        val pool = ExamBank.pool(exam, number)
-        if (pool.all { it.id in seen }) seen = seen - pool.map { it.id }.toSet()
-        seen = seen + answered.map { it.id }
-    }
-    context.getSharedPreferences("exam_progress_v1", Context.MODE_PRIVATE).edit().putStringSet(exam.name, seen).apply()
+private fun writeSeen(context: Context, exam: ExamKind, studyId:String, questions: List<ExamQuestion>) {
+    if(questions.isEmpty())return
+    val prefs=context.getSharedPreferences("exam_progress_v1",Context.MODE_PRIVATE)
+    val key=if(studyId.isBlank())exam.name else "study"
+    ExamProgress.recordCompleted(exam,studyId,questions,
+        read={prefs.getStringSet(key,emptySet()).orEmpty().toSet()},
+        publish={prefs.edit().putStringSet(key,it).apply()})
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -160,6 +159,9 @@ fun ExamPracticeScreen(
     var cloudExplain by rememberSaveable { mutableStateOf(false) }
     var pendingCloud by remember { mutableStateOf<CloudHomework?>(null) }
     var theoryOpen by rememberSaveable{mutableStateOf(false)}
+    var theoryState by rememberSaveable(stateSaver=listSaver<TheoryNavigation,String>(
+        save={it.saved()},restore={TheoryNavigation.restore(it)}
+    )){mutableStateOf(TheoryNavigation())}
     var selfBuilder by rememberSaveable{mutableStateOf(false)}
     var inboxOpen by rememberSaveable{mutableStateOf(false)}
     var receivedFeedback by remember{mutableStateOf<String?>(null)}
@@ -191,7 +193,7 @@ fun ExamPracticeScreen(
     }
     LaunchedEffect(bankReady, query, catalog) {
         if(!bankReady) return@LaunchedEffect
-        if(query.isNotBlank() || catalog=="STUDY") {
+        if((query.isNotBlank() || catalog=="STUDY")&&ExamTopicSearch.allowStudy(query)) {
             studyLoading=true;studyList=emptyList()
             studyList=withContext(Dispatchers.Default){ ExamBank.studyTopics(query) }
             studyLoading=false
@@ -271,7 +273,18 @@ fun ExamPracticeScreen(
         if(questionIds.isNotEmpty()&&!complete)leave=true else returnToChoose()
     }
 
-    if(theoryOpen){TheoryScreen{theoryOpen=false};return}
+    val noActiveAttempt=questionIds.isEmpty()&&selectedQuestions.isEmpty()
+    LaunchedEffect(theoryOpen,noActiveAttempt){if(theoryOpen&&!noActiveAttempt)theoryOpen=false}
+    if(theoryOpen&&noActiveAttempt){
+        TheoryScreen(theoryState,{theoryState=it},canPractice=bankReady&&!loadingSession&&noActiveAttempt,onBack={theoryOpen=false},onPractice={kind,number->
+            // Theory and chooser share an exact numeric destination but retain their own search states.
+            val target=theoryState.practice(kind,number)
+            if(target!=null&&bankReady&&!loadingSession&&questionIds.isEmpty()&&selectedQuestions.isEmpty()){
+                theoryState=target.next;theoryOpen=false;catalog=target.kind.name;query=target.chooserQuery
+                begin(target.kind,target.number,10)
+            }
+        });return
+    }
     if(selfBuilder){
         ExamBuilderScreen(onBack={selfBuilder=false},personal=true,onPractice={kind,paper->
             selfBuilder=false;beginResolved(kind,paper,true,false)
@@ -322,18 +335,11 @@ fun ExamPracticeScreen(
             PracticeSession(selectedQuestions,isVariant,timed,endElapsed,endWall,studyTitle,imported,cloudId,cloudExplain,
                 onBack={if(complete)returnToChoose()else leave=true},
                 onFinish={answered->if(!complete){
-                    val finishedExam=exam
-                    val finishedStudy=studyId
-                    if(!reviewing)scope.launch {
-                        withContext(Dispatchers.IO) {
-                            if(finishedStudy.isBlank())writeSeen(context,finishedExam,answered)
-                            else {
-                                val prefs=context.getSharedPreferences("exam_progress_v1",Context.MODE_PRIVATE)
-                                val old=prefs.getStringSet("study",emptySet()).orEmpty().toSet()
-                                val pool=ExamBank.studyPool(finishedStudy).map{it.id}.toSet()
-                                prefs.edit().putStringSet("study",(if(pool.all{it in old})old-pool else old)+answered.map{it.id}).apply()
-                            }
-                        }
+                    if(!reviewing){
+                        // apply() publishes preferences in memory now and writes disk asynchronously.
+                        // Do this before marking completion; a screen-scoped job could be cancelled
+                        // on Back/tab navigation and silently lose all completed answers.
+                        writeSeen(context,exam,studyId,answered)
                         revision++
                     }
                     complete=true;leave=false
@@ -346,13 +352,7 @@ fun ExamPracticeScreen(
 
     val colors=MaterialTheme.colorScheme
     val searching=query.isNotBlank()
-    val exams=remember(query,catalog){
-        val q=query.trim().lowercase().replace('ё','е').replace("№","").trim()
-        val kinds=if(searching)ExamKind.entries.toList() else ExamKind.entries.filter{it.name==catalog}
-        kinds.flatMap{kind->ExamBank.topics(kind).filter{topic->
-            q.isBlank()||listOf(kind.label,topic.number.toString(),topic.title,topic.section).joinToString(" ").lowercase().replace('ё','е').contains(q)
-        }.map{kind to it}}
-    }
+    val exams=remember(query,catalog){ExamTopicSearch.catalog(query,catalog)}
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
         item{ ExamTop("Подготовка","Русский язык",onBack) }
         if(loadingSession)item{Text("Подбираем задания…",style=MaterialTheme.typography.bodySmall);LinearProgressIndicator(Modifier.fillMaxWidth())}
@@ -372,7 +372,7 @@ fun ExamPracticeScreen(
         }
         item{
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilledTonalButton(onClick={theoryOpen=true},modifier=Modifier.weight(1f)){Text("Теория")}
+                FilledTonalButton(onClick={if(!loadingSession&&questionIds.isEmpty()&&selectedQuestions.isEmpty()){theoryState=theoryState.enter(catalog,exam,query);theoryOpen=true}},enabled=!loadingSession&&noActiveAttempt,modifier=Modifier.weight(1f)){Text("Теория")}
                 FilledTonalButton(onClick={selfBuilder=true},modifier=Modifier.weight(1f)){Text("Свой вариант")}
             }
             OutlinedButton(onClick={inboxOpen=true},modifier=Modifier.fillMaxWidth()){Text("Мои задания от учителя")}
@@ -515,6 +515,7 @@ private fun PracticeSession(
     }
     fun remaining()=ExamClock.remaining(endElapsed,endWall,android.os.SystemClock.elapsedRealtime(),System.currentTimeMillis())
     var remainingMs by remember { mutableStateOf(if(timed)remaining() else 0L) }
+    val presentation=remember(questions,variant){ExamResultPresentation(questions,variant)}
     val q = questions[index.coerceIn(0,questions.lastIndex)]
     val answers = remember(result,questions,drafts){if(result) questions.indices.filter{questions[it].isCorrect(drafts.getOrElse(it){""})}.toSet()else emptySet()}
     val wrong = remember(result,answers){if(result)questions.indices.filterNot{it in answers}else emptyList()}
@@ -560,7 +561,7 @@ private fun PracticeSession(
         text={LazyColumn(Modifier.heightIn(max=450.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
             items(questions.indices.toList(), key={it}){i->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text("#"+(i+1),modifier=Modifier.width(38.dp),fontWeight=FontWeight.Bold)
+                    Text("#"+presentation.number(i),modifier=Modifier.width(38.dp),fontWeight=FontWeight.Bold)
                     Text(drafts[i].ifBlank{"—"},modifier=Modifier.weight(1f),maxLines=1)
                     if(flagged[i])Text("⚑",color=colors.primary)
                     TextButton(onClick={index=i;showSheet=false}){Text("Открыть")}
@@ -614,7 +615,7 @@ private fun PracticeSession(
                     val right=i in answers
                     Card(shape=RoundedCornerShape(14.dp),colors=CardDefaults.cardColors(containerColor=if(right)colors.secondaryContainer else colors.errorContainer)){
                         Column(Modifier.fillMaxWidth().padding(13.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                            Text((i+1).toString()+". № "+question.number+" · "+if(right)"Верно" else "Ошибка",fontWeight=FontWeight.Bold)
+                            Text(presentation.detailLabel(i)+" · "+if(right)"Верно" else "Ошибка",fontWeight=FontWeight.Bold)
                             Text(question.display(),style=MaterialTheme.typography.bodyMedium)
                             Text("Ваш ответ: "+drafts[i].ifBlank{"нет ответа"})
                             Text("Правильно: "+question.answer,fontWeight=FontWeight.SemiBold)
@@ -639,7 +640,7 @@ private fun PracticeSession(
                 LazyRow(state=questionScroll,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     items(questions.indices.toList(),key={it}){n->
                         FilterChip(selected=n==index,onClick={index=n},label={
-                            Text((n+1).toString()+(if(drafts[n].isNotBlank())" ✓" else "")+(if(flagged[n])" ⚑" else ""),style=MaterialTheme.typography.labelMedium)
+                            Text(presentation.number(n).toString()+(if(drafts[n].isNotBlank())" ✓" else "")+(if(flagged[n])" ⚑" else ""),style=MaterialTheme.typography.labelMedium)
                         })
                     }
                 }
@@ -1139,17 +1140,21 @@ private fun ExamPreview(work: SavedExam, isSaved: Boolean, onBack: () -> Unit, o
     var keys by rememberSaveable(work.id) { mutableStateOf(false) }
     var notes by rememberSaveable(work.id) { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
-    var content by remember { mutableStateOf("" to "") }
-    var previewLoading by remember{mutableStateOf(false)}
+    var content by remember(work) { mutableStateOf<ExamWorksheetPreview?>(null) }
+    val showKeys=keys&&!personal
+    val currentDocument=content?.documentFor(work.title,work.exam,number,notes,showKeys)
     var linkValue by rememberSaveable { mutableStateOf("") }
     var linkError by remember { mutableStateOf("") }
     var preparingLink by remember{mutableStateOf(false)}
     var assignLink by rememberSaveable{mutableStateOf("")}
     var assigned by remember{mutableStateOf<CloudHomework?>(null)}
     LaunchedEffect(work,number,notes){
-        previewLoading=true
-        content=withContext(Dispatchers.Default){ExamBank.worksheet(work.exam,work.papers[number],work.title+" — вариант "+(number+1),notes)}
-        previewLoading=false
+        val requestedNumber=number
+        val requestedNotes=notes
+        val generated=withContext(Dispatchers.Default){
+            ExamBank.worksheet(work.exam,work.papers[requestedNumber],work.title+" — вариант "+(requestedNumber+1),requestedNotes)
+        }
+        content=ExamWorksheetPreview(work.exam,requestedNumber,requestedNotes,generated)
     }
     fun createAssignmentLink(cloud:Boolean=false){
         if(preparingLink)return
@@ -1191,14 +1196,14 @@ private fun ExamPreview(work: SavedExam, isSaved: Boolean, onBack: () -> Unit, o
             OutlinedButton(onClick = { number++ }, enabled = number < work.papers.lastIndex) { Text("›") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !keys, onClick = { keys = false }, label = { Text("Задания") })
-            if(!personal)FilterChip(selected = keys, onClick = { keys = true }, label = { Text("Ключи") })
-            if (keys) FilterChip(selected = notes, onClick = { notes = !notes }, label = { Text("Разбор") })
+            FilterChip(selected = !showKeys, onClick = { keys = false }, label = { Text("Задания") })
+            if(!personal)FilterChip(selected = showKeys, onClick = { keys = true }, label = { Text("Ключи") })
+            if (showKeys) FilterChip(selected = notes, onClick = { notes = !notes }, label = { Text("Разбор") })
         }
         Surface(modifier = (if(compactPreview)Modifier.heightIn(min=180.dp,max=350.dp)else Modifier.weight(1f)).fillMaxWidth(), shape = SheetShape, color = MaterialTheme.colorScheme.surfaceVariant) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                if(previewLoading)LinearProgressIndicator(Modifier.fillMaxWidth())else
-                    SelectionContainer { Text(if (keys) content.second else content.first, style = MaterialTheme.typography.bodyMedium) }
+                if(currentDocument==null)LinearProgressIndicator(Modifier.fillMaxWidth())else
+                    SelectionContainer { Text(currentDocument.text, style = MaterialTheme.typography.bodyMedium) }
             }
         }
         if(personal)Button(onClick={onPractice(work.papers[number])},modifier=Modifier.fillMaxWidth()){Text("Решить этот вариант")}
@@ -1210,7 +1215,7 @@ private fun ExamPreview(work: SavedExam, isSaved: Boolean, onBack: () -> Unit, o
                 Text(if(preparingLink)"Создаём ссылку…" else "Отправить вариант по ссылке")
             }
         }
-        OutlinedButton(onClick={printWorksheet(context,work.title,if(keys)content.second else content.first)},enabled=!previewLoading&&content.first.isNotBlank(),modifier=Modifier.fillMaxWidth()){
+        OutlinedButton(onClick={currentDocument?.let{printWorksheet(context,it.title,it.text)}},enabled=currentDocument!=null,modifier=Modifier.fillMaxWidth()){
             Text("Печать / сохранить PDF")
         }
         if(linkError.isNotBlank())Text(linkError,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
@@ -1218,11 +1223,11 @@ private fun ExamPreview(work: SavedExam, isSaved: Boolean, onBack: () -> Unit, o
         OutlinedButton(onClick = {
             val all = work.papers.mapIndexed { i, paper ->
                 val (tasks, answers) = ExamBank.worksheet(work.exam, paper, "${work.title} — вариант ${i + 1}", notes)
-                if (keys) answers else tasks
+                if (showKeys) answers else tasks
             }.joinToString("\n\n")
-            shareExam(context, all, if (keys) "Поделиться ключами" else "Поделиться заданиями")
+            shareExam(context, all, "${work.title} — ${work.exam.label} — все варианты — ${if(showKeys)"ключи" else "задания"}")
         }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text(if (keys) "Ключи" else "Поделиться")
+            Text(if (showKeys) "Все ключи" else "Все задания")
         }
         OutlinedButton(onClick = onSave, enabled = !isSaved, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
             Text(if (isSaved) "В сборнике ✓" else "Сохранить")

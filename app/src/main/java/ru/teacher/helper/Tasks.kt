@@ -62,11 +62,19 @@ object Tasks {
         val wantOne = !Regex("(?iu)пишется\\s+НН").containsMatchIn(text)
         val nums = StringBuilder()
         val det = StringBuilder()
+        val wordSteps=ArrayList<Solver.WordStep>()
         var doubt = false
         for (x in m) {
             val (a, n, b) = x.destructured
             val one = Dict.known("${a}н$b")
             val two = Dict.known("${a}нн$b")
+            val outcome=if(one==two) "Не определено" else "$a${if(one) "н" else "нн"}$b"
+            val reason=when {
+                one&&two -> "Оба варианта найдены в локальном словаре; выбор зависит от контекста и образования слова."
+                !one&&!two -> "Ни один вариант не найден в локальном словаре; проверьте распознавание и правило."
+                else -> "Локальная база содержит вариант с ${if(one) "одной Н" else "двумя Н"}. Отдельное правило не установлено: определите часть речи, способ образования, форму и исключения."
+            }
+            wordSteps.add(Solver.WordStep(x.value,outcome,reason,outcome.takeIf{one!=two}))
             if (one == two) { doubt = true; det.appendLine("$n) ${a}?$b — зависит от контекста") }
             else {
                 det.appendLine("$n) $a${if (one) "н" else "нн"}$b")
@@ -74,7 +82,7 @@ object Tasks {
             }
         }
         val ans = "Ответ: $nums" + if (doubt) " (есть спорные, см. разбор)" else ""
-        return Solver.Result(ans, det.toString().trim(), ans)
+        return Solver.Result(ans, det.toString().trim(), ans,wordSteps)
     }
 
     fun hint(n: Int) = when (n) {

@@ -54,10 +54,21 @@ internal object CloudAssignments {
         val id=when {s.startsWith(WEB)->s.removePrefix(WEB);s.startsWith(LOCAL)->s.removePrefix(LOCAL);else->return null}
         return id.takeIf{ID.matches(it)}
     }
-    fun signedIn():Boolean=runCatching{TeacherAccount.auth()?.currentUser?.isEmailVerified==true}.getOrDefault(false)
-    private fun user()=runCatching{TeacherAccount.auth()?.currentUser}.getOrNull()?.takeIf{it.isEmailVerified && !it.email.isNullOrBlank()}
-        ?: throw IllegalStateException("Войдите через Google в настройках, затем повторите.")
-    private fun db()=FirebaseFirestore.getInstance().collection(COLLECTION)
+    fun signedIn():Boolean=TeacherAccount.cloudReady() && runCatching{TeacherAccount.auth()?.currentUser?.let{it.isEmailVerified && !it.email.isNullOrBlank()}==true}.getOrDefault(false)
+    private fun requirePrivateCache() {
+        check(TeacherAccount.cloudReady()) {
+            (TeacherAccount.accountIssue(TeacherAccount.auth() != null) ?: TeacherLoginDiagnostics.Issue.CLOUD_UNAVAILABLE).userMessage()
+        }
+    }
+    private fun user():com.google.firebase.auth.FirebaseUser {
+        requirePrivateCache()
+        return runCatching{TeacherAccount.auth()?.currentUser}.getOrNull()?.takeIf{it.isEmailVerified && !it.email.isNullOrBlank()}
+            ?: throw IllegalStateException("Войдите через Google в настройках, затем повторите.")
+    }
+    private fun db():com.google.firebase.firestore.CollectionReference {
+        requirePrivateCache()
+        return FirebaseFirestore.getInstance().collection(COLLECTION)
+    }
     private suspend fun<T> Task<T>.resultAwait():T = suspendCancellableCoroutine { continuation ->
         addOnSuccessListener{if(continuation.isActive)continuation.resume(it)}
         addOnFailureListener{if(continuation.isActive)continuation.resumeWithException(it)}

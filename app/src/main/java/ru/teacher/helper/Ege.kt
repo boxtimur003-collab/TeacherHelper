@@ -35,12 +35,11 @@ object Ege {
     private fun mark(w: String, i: Int) = w.lowercase().let { it.substring(0, i) + it[i].uppercaseChar() + it.substring(i + 1) }
 
     /** Верный вариант слова и надёжность (true — из списка норм или единственный в словаре). */
-    private fun correct(word: String): Pair<String, Boolean>? {
+    private fun correct(word: String,positions:List<Int>): Pair<String, Boolean>? {
         BY_WORD[key(word)]?.let { return it to true }
         val l = word.lowercase()
-        val ps = Dict.stressPositions(l).map { it - 1 }.filter { it in l.indices }
-        if (ps.isEmpty()) return null
-        return mark(l, ps[0]) to (ps.size == 1)
+        if(positions.isEmpty()||ReferenceLookup.hasInvalidStressPosition(l,positions))return null
+        return mark(l, positions[0]-1) to (positions.size == 1)
     }
 
     private val WORD = Regex("[А-Яа-яЁё]+")
@@ -59,17 +58,37 @@ object Ege {
         val wrong = ArrayList<String>()
         val unsure = ArrayList<String>()
         val det = StringBuilder()
+        val wordSteps=ArrayList<Solver.WordStep>()
         opts.forEachIndexed { n, w ->
-            val c = correct(w)
+            val knownNorm=BY_WORD[key(w)]
+            // The curated teaching word list remains independent of the fallback dictionary.
+            val positions=if(knownNorm==null)Dict.stressPositions(w)else emptyList()
+            val invalidReference=knownNorm==null&&ReferenceLookup.hasInvalidStressPosition(w.lowercase(),positions)
+            val c = correct(w,positions)
             val ok = c != null && stressed(c.first) == stressed(w)
+            val alternatives=if(knownNorm==null&&!invalidReference) ReferenceLookup.stressed(w.lowercase(),positions) else emptyList()
+            val outcome=when {
+                c==null -> "Не определено"
+                !c.second -> "Варианты: ${alternatives.joinToString(" / ").ifBlank { c.first }}"
+                ok -> "Ударение совпадает: ${c.first}"
+                else -> "Нужно: ${c.first}"
+            }
+            val reason=when {
+                invalidReference -> "Позиция в локальном словаре непригодна для проверки ударения. Сверьте по другому словарю."
+                c==null -> "В локальном словнике нет данных об ударении."
+                knownNorm!=null -> "Ударение сверено со встроенным учебным словником."
+                !c.second -> "В локальном словаре несколько ударений. Выбор зависит от значения и формы; проверьте контекст."
+                else -> "В локальном словаре найдено одно ударение для этой формы."
+            }
+            wordSteps.add(Solver.WordStep(w,outcome,reason,w.lowercase()))
             if (c == null || !c.second) unsure.add("${n + 1}) $w")
             if (ok) right.add(n + 1) else if (c != null) wrong.add(c.first)
-            det.appendLine("${n + 1}) $w — " + if (c == null) "нет в словаре" else if (ok) "верно" else "неверно, надо: ${c.first}")
+            det.appendLine("${n + 1}) $w — " + if(invalidReference) "данные об ударении непригодны; нужна проверка" else if (c == null) "нет в словаре" else if (ok) "верно" else "неверно, надо: ${c.first}")
         }
         var answer = if (findError) "Ответ: ${wrong.joinToString().ifEmpty { "не найдено" }}"
             else "Ответ: ${right.joinToString("").ifEmpty { "не найдено" }}"
         if (unsure.isNotEmpty()) answer += "\nПроверьте вручную: ${unsure.joinToString()}"
-        return Solver.Result(answer, det.toString().trim(), answer)
+        return Solver.Result(answer, det.toString().trim(), answer, wordSteps)
     }
 
     // ---------- тренажёр: несколько вариантов с ключами ----------

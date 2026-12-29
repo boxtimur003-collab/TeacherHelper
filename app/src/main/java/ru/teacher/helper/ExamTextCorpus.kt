@@ -195,11 +195,21 @@ internal object ExamTextCorpus {
         )
     }
 
-    fun groups(exam:ExamKind):List<List<List<ExamQuestion>>> = if(exam==E)listOf(headGroups(),stories(E)) else listOf(stories(O))
-    val all by lazy{(groups(E)+groups(O)).flatten().flatten()}
+    fun groups(exam:ExamKind):List<List<List<ExamQuestion>>> = if(exam==E)listOf(headGroups()+ExamEgeIntroTextCorpus.groups+ExamEgeIntroExtendedCorpus.groups+ExamEgeIntroSupplementCorpus.groups+ExamEgeIntroFurtherCorpus.groups,stories(E)+ExamEgeMainTextCorpus.groups+ExamEgeMainExtendedCorpus.groups+ExamEgeMainSupplementCorpus.groups+ExamEgeMainFurtherCorpus.groups) else listOf(stories(O)+ExamOgeLinkedTextCorpus.groups+ExamOgeLinkedExtendedCorpus.groups+ExamOgeLinkedV4Corpus.groups+ExamOgeLinkedV5Corpus.groups)
+    // Keep the original text records and their order independent of the expanded
+    // selection pool. New introductory records are appended at the end of ExamBank.
+    val all by lazy{(listOf(headGroups(),stories(E),stories(O))).flatten().flatten()}
 
     fun writing(exam:ExamKind,variant:List<ExamQuestion>):List<ExamWritingTask>{
         val passage=variant.firstOrNull{it.number==(if(exam==E)23 else 10)}?.passageId?:return emptyList()
+        if(exam==E)ExamEgeMainTextCorpus.writing(passage)?.let{return it}
+        if(exam==E)ExamEgeMainExtendedCorpus.writing(passage)?.let{return it}
+        if(exam==E)ExamEgeMainSupplementCorpus.writing(passage)?.let{return it}
+        if(exam==E)ExamEgeMainFurtherCorpus.writing(passage)?.let{return it}
+        if(exam==O)ExamOgeLinkedTextCorpus.writing(passage)?.let{return it}
+        if(exam==O)ExamOgeLinkedExtendedCorpus.writing(passage)?.let{return it}
+        if(exam==O)ExamOgeLinkedV4Corpus.writing(passage)?.let{return it}
+        if(exam==O)ExamOgeLinkedV5Corpus.writing(passage)?.let{return it}
         val index=passage.substringAfterLast('-').toIntOrNull()?:return emptyList()
         val story=stories.getOrNull(index)?:return emptyList()
         val source=text(story)
@@ -208,7 +218,7 @@ internal object ExamTextCorpus {
             "Сформулируйте позицию автора, прокомментируйте её двумя примерами из текста, поясните каждый и смысловую связь. "+
             "Выразите и обоснуйте своё отношение с опорой на читательский, историко-культурный или жизненный опыт. "+
             "Объём — не менее 150 слов. Сочинение проверяет учитель.",source,story.problem))
-        else listOf(ExamWritingTask(1,"Сжатое изложение","Прослушайте или попросите прочитать текст дважды. Напишите сжатое изложение не менее 70 слов.",story.sentences.joinToString(" ")),
-            ExamWritingTask(13,"Сочинение-рассуждение","Ответьте на вопрос: ${story.problem} Обоснуйте своё рассуждение примерами из текста. Объём — не менее 70 слов.",source,story.problem))
+        else listOf(ExamWritingTask(1,"Сжатое изложение","Прослушайте или попросите прочитать текст дважды. Напишите сжатое изложение не менее 70 слов.",ExamOgeLegacyExpositionCorpus.text(passage)?:return emptyList()),
+            ExamWritingTask(13,"Сочинение-рассуждение","Ответьте на вопрос: ${story.problem} Приведите два примера из прочитанного текста и поясните каждый пример, показав, как он подтверждает ваше рассуждение. Сделайте вывод. Объём — не менее 70 слов. Проверяет учитель.",source,story.problem))
     }
 }

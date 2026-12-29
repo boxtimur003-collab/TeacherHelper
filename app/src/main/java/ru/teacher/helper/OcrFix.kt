@@ -22,10 +22,10 @@ object OcrFix {
     fun clean(text: String): String {
         var t = text.replace('\u00A0', ' ').replace("\r", "")
         t = t.replace("\u00AD", "") // мягкий перенос
-        // перенос слова в конце строки: «пред-\nложение» → «предложение»
-        t = Regex("([а-яё])-\\n([а-яё])").replace(t) { it.groupValues[1] + it.groupValues[2] }
+        // Видимый дефис может быть частью задания или слова, а не переносом.
+        // В отличие от мягкого переноса, не удаляем его автоматически.
         t = TOKEN.replace(t) { m -> fixToken(m.value) }
-        // одиночные пробелы вокруг многоточия и лишние пробелы в конце строк
+        // Только лишние пробелы в конце строк; многоточия задания сохраняются.
         return t.lines().joinToString("\n") { it.trimEnd() }.trim()
     }
 
@@ -44,9 +44,9 @@ object OcrFix {
         if (dig > 0) {
             val d = buildString { for (c in r) append(DIG[c] ?: c) }
             // цифры меняем только если получилось известное слово
-            if (d.none { it.isDigit() } && Dict.ready && (Dict.known(d) || Dict.known(d.lowercase()))) return d
-            return if (lat > 0) r else w
+            if (d.none { it.isDigit() } && Dict.exactKnown(d)) return d
+            return w
         }
-        return r
+        return if (Dict.exactKnown(r)) r else w
     }
 }

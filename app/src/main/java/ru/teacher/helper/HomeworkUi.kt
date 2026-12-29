@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,32 +59,149 @@ internal fun printWorksheet(context:Context, title:String, text:String) {
 }
 
 @Composable
-internal fun TheoryScreen(onBack:()->Unit) {
-    BackHandler(onBack=onBack)
-    var query by rememberSaveable{mutableStateOf("")}
-    var section by rememberSaveable{mutableStateOf("all")}
-    var opened by rememberSaveable{mutableStateOf("")}
-    val entries=remember(query,section){
-        LanguageReference.Section.entries.filter{section=="all"||section==it.name}.flatMap{LanguageReference.search(it,query)}
+internal fun TheoryScreen(state:TheoryNavigation,onState:(TheoryNavigation)->Unit,canPractice:Boolean,onBack:()->Unit,onPractice:(ExamKind,Int)->Unit) {
+    val query=state.query
+    val mode=state.mode
+    val section=state.section
+    val opened=state.opened
+    val exam=ExamKind.entries.firstOrNull{it.name==mode}
+    val lessons=remember(query,exam){exam?.let{ExamTheory.search(it,query)}.orEmpty()}
+    val entries=remember(query,section,exam){
+        if(exam!=null)emptyList() else LanguageReference.Section.entries.filter{section=="all"||section==it.name}.flatMap{LanguageReference.search(it,query)}
     }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+    val listState=rememberLazyListState()
+    val selected=exam?.let { kind -> lessons.firstOrNull { opened=="${kind.name}-${it.topic.number}" } }
+    val closeLesson={ onState(state.toggle(opened)) }
+    BackHandler(onBack=if(selected!=null)closeLesson else onBack)
+    if(exam!=null&&selected!=null){
+        key(opened) {
+            ExamTheoryLessonPage(exam,selected,canPractice,closeLesson,onPractice)
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
         item {
             Row(verticalAlignment=Alignment.CenterVertically){TextButton(onClick=onBack){Text("‹ Назад")};Text("Теория",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
-            Text("Правила и примеры русского языка",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Выберите задание: правила, исключения и разобранные примеры",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        item{OutlinedTextField(query,{query=it;opened=""},label={Text("Найти правило")},placeholder={Text("Например, пре и при")},singleLine=true,modifier=Modifier.fillMaxWidth())}
-        item{Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf("all" to "Все","SPELLING" to "Орфография","PUNCTUATION" to "Запятые").forEach{(key,title)->
-                FilterChip(selected=section==key,onClick={section=key;opened=""},label={Text(title)})
+        item{Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            listOf("EGE" to "ЕГЭ","OGE" to "ОГЭ","rules" to "Правила").forEach{(key,title)->
+                FilterChip(selected=mode==key,onClick={onState(state.selectMode(key))},label={Text(title)})
             }
         }}
-        if(entries.isEmpty())item{Text("Не найдено. Попробуйте другое слово.")}
-        items(entries,key={it.key}){rule->
-            OutlinedCard(onClick={opened=if(opened==rule.key)"" else rule.key},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)){
-                Column(Modifier.fillMaxWidth().padding(13.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
-                    Text(rule.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium)
-                    if(opened==rule.key){Text(rule.rule);Text("Пример",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold);Text(rule.example)}
-                    else Text(if(rule.section==LanguageReference.Section.SPELLING)"Орфография" else "Пунктуация",style=MaterialTheme.typography.bodySmall)
+        item{OutlinedTextField(query,{onState(state.editSearch(it))},label={Text(if(exam!=null)"Номер или тема задания" else "Найти правило")},placeholder={Text(if(exam!=null)"Например, 10 или приставки" else "Например, пре и при")},singleLine=true,modifier=Modifier.fillMaxWidth())}
+        if(exam!=null){
+            item{Text("${exam.label} · ${exam.grades} · 2027. ${lessons.size} тем. Авторские объяснения по структуре экзамена, а не официальные КИМ.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+            if(lessons.isEmpty())item{Text("Нет подходящего задания в выбранном экзамене.")}
+            items(lessons,key={"${exam.name}-${it.topic.number}"}){lesson->
+                val key="${exam.name}-${lesson.topic.number}"
+                OutlinedCard(onClick={onState(state.toggle(key))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)){
+                    Column(Modifier.fillMaxWidth().padding(13.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                        Text("${exam.label} №${lesson.topic.number} · ${lesson.topic.title}",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium)
+                        Text(lesson.topic.section,style=MaterialTheme.typography.bodySmall)
+                        Text("Правила · исключения · примеры  ›",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }else{
+            item{Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                listOf("all" to "Все","SPELLING" to "Орфография","PUNCTUATION" to "Запятые").forEach{(key,title)->
+                    FilterChip(selected=section==key,onClick={onState(state.selectSection(key))},label={Text(title)})
+                }
+            }}
+            if(entries.isEmpty())item{Text("Не найдено. Попробуйте другое слово.")}
+            items(entries,key={it.key}){rule->
+                OutlinedCard(onClick={onState(state.toggle(rule.key))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)){
+                    Column(Modifier.fillMaxWidth().padding(13.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                        Text(rule.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium)
+                        if(opened==rule.key){Text(rule.rule);Text("Пример",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold);Text(rule.example)}
+                        else Text(if(rule.section==LanguageReference.Section.SPELLING)"Орфография" else "Пунктуация",style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A full lesson, not an expanded tile. The list keeps its scroll and search on Back. */
+@Composable
+private fun ExamTheoryLessonPage(exam:ExamKind,lesson:ExamTheory.Lesson,canPractice:Boolean,onBack:()->Unit,
+    onPractice:(ExamKind,Int)->Unit) {
+    var showReference by rememberSaveable { mutableStateOf(false) }
+    var openSubtopic by rememberSaveable { mutableIntStateOf(0) }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item {
+            TextButton(onClick=onBack){Text("‹ К списку заданий")}
+            Text("${exam.label} №${lesson.topic.number}",style=MaterialTheme.typography.labelLarge,
+                color=MaterialTheme.colorScheme.primary)
+            Text(lesson.topic.title,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+            Text(lesson.topic.section,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item { TheoryLessonSection("Как решать",listOf(lesson.guide.plan),numbered=false) }
+        item { TheoryLessonSection("Основные правила",lesson.detail.rules,numbered=true) }
+        item { TheoryLessonSection("Исключения и частые ошибки",lesson.detail.cautions,numbered=false) }
+        item { TheoryLessonSection("Примеры с объяснениями",lesson.detail.examples,numbered=false) }
+        if(lesson.topic.section!="Письменная часть") {
+            item {
+                FilledTonalButton(onClick={onPractice(exam,lesson.topic.number)},enabled=canPractice,
+                    modifier=Modifier.fillMaxWidth()) { Text("Потренироваться · до 10 заданий") }
+            }
+        } else item {
+            Text("Письменная часть доступна в полном варианте. Перед экзаменом сверяйте критерии ФИПИ.",
+                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if(lesson.related.isNotEmpty()){
+            item{
+                Text("Подробные правила по подтемам",style=MaterialTheme.typography.titleMedium,
+                    fontWeight=FontWeight.Bold)
+            }
+            lesson.related.forEach{subtopic->
+                item(key="subtopic-${subtopic.id}"){
+                    OutlinedCard(onClick={openSubtopic=if(openSubtopic==subtopic.id)0 else subtopic.id},
+                        modifier=Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            Text(subtopic.title,modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                            Text(if(openSubtopic==subtopic.id)"−" else "+",color=MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+                if(openSubtopic==subtopic.id){
+                    item(key="subtopic-${subtopic.id}-rules"){TheoryLessonSection("Правила",subtopic.detail.rules,true)}
+                    item(key="subtopic-${subtopic.id}-cautions"){TheoryLessonSection("Исключения и частые ошибки",subtopic.detail.cautions,false)}
+                    item(key="subtopic-${subtopic.id}-examples"){TheoryLessonSection("Примеры с объяснениями",subtopic.detail.examples,false)}
+                }
+            }
+        }
+        val rules=lesson.rules()
+        if(rules.isNotEmpty()){
+            item {
+                OutlinedButton(onClick={showReference=!showReference},modifier=Modifier.fillMaxWidth()) {
+                    Text(if(showReference)"Скрыть краткий справочник" else "Ещё правила · ${rules.size}")
+                }
+            }
+            if(showReference)items(rules,key={ "rule-${it.key}" }){rule->
+                TheoryLessonSection(rule.title,listOf(rule.rule,rule.example),numbered=false)
+            }
+        }
+        item {
+            Text("Авторский учебный материал. Сверяйте редкие словарные случаи с академическим справочником и нормативным словарём; требования экзамена — с ФИПИ.",
+                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun TheoryLessonSection(title:String,points:List<String>,numbered:Boolean) {
+    OutlinedCard(modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(15.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Text(title,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold,
+                color=MaterialTheme.colorScheme.primary)
+            points.forEachIndexed { index, point ->
+                Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                    if(points.size>1)Text(if(numbered)"${index+1}." else "•",
+                        style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+                    Text(point,style=MaterialTheme.typography.bodyLarge,modifier=Modifier.weight(1f))
                 }
             }
         }
@@ -193,22 +311,33 @@ private fun HomeworkReview(work:CloudHomework,onBack:()->Unit,onReviewed:()->Uni
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         }
         review?.let{ (questions,report)->
+            val presentation=ExamResultPresentation(questions,true)
+            val written=presentation.writtenReview(report.written)
             item{Text("Тестовая часть: "+questions.indices.count{questions[it].isCorrect(report.answers[it].answer)}+" из "+questions.size,
                 style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                Text("Объяснения учитель оценивает самостоятельно. Это не экзаменационный балл.",style=MaterialTheme.typography.bodySmall)}
+                Text("Объяснения учитель оценивает самостоятельно. Это не экзаменационный балл.",style=MaterialTheme.typography.bodySmall)
+                if(written.rows.isNotEmpty()||written.malformed)Text("Письменная часть не входит в этот результат и проверяется учителем.",style=MaterialTheme.typography.bodySmall)}
             items(questions.indices.toList(),key={it}){i->
                 val q=questions[i];val a=report.answers[i]
                 Card(Modifier.fillMaxWidth()){
                     Column(Modifier.padding(13.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                        Text("${i+1}. № ${q.number}",fontWeight=FontWeight.Bold);Text(q.display())
+                        Text(presentation.detailLabel(i),fontWeight=FontWeight.Bold);Text(q.display())
                         Text("Ответ: "+a.answer.ifBlank{"—"});Text("Ключ: "+q.answer,color=MaterialTheme.colorScheme.primary)
                         Text("Объяснение ученика: "+a.explanation.ifBlank{"—"})
                     }
                 }
             }
-            if(report.written.any{it.isNotBlank()})item{
+            if(written.rows.isNotEmpty()||written.malformed)item{
                 Text("Письменная часть",fontWeight=FontWeight.Bold)
-                report.written.forEachIndexed{i,s->Text("${i+1}. "+s.ifBlank{"—"})}
+                written.rows.forEach{row->
+                    Text("№ ${row.number} · ${row.title}",fontWeight=FontWeight.SemiBold)
+                    Text(row.displayedAnswer())
+                }
+                if(written.malformed){
+                    Text("Число письменных ответов не совпадает с вариантом. Не удалось сопоставить их с заданиями.",color=MaterialTheme.colorScheme.error)
+                    if(written.unmatched.isNotEmpty())Text("Полученные ответы без привязки к номеру:",style=MaterialTheme.typography.bodySmall)
+                    written.unmatched.forEachIndexed{i,value->Text("Запись ${i+1}: "+value.ifBlank{"—"})}
+                }
             }
         }
         if(work.status=="submitted")item{
