@@ -1,0 +1,77 @@
+name: TeacherHelper offline draft editor Android QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-draft-editor-assertion-dec30]
+    paths:
+      - '.github/workflows/teacher-draft-device-qa.yml'
+      - 'tests/draft-device/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: teacher-draft-device-qa-assertion
+  cancel-in-progress: false
+jobs:
+  android-draft-editor-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-draft-editor-assertion-dec30'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only source overlay and previous APK provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = ecf2d09cb490f94c96fd3b0ef9152587690ba640
+          test "$(git rev-parse HEAD^1^{tree})" = 1850444dca48abc819af8dcb2f86af5c1a2d9520
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/draft-paths
+          printf '%s\n' '.github/workflows/teacher-draft-device-qa.yml' 'tests/draft-device/run.py' | sort > /tmp/draft-allowed
+          cmp /tmp/draft-paths /tmp/draft-allowed
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/artifacts/18266425132" > /tmp/draft-artifact.json
+          jq -e '.id==18266425132 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:cf7503a4eeab0e897e7a1211b8bd8d122591af8a1e8d2e71e7be6412f69d6aa0" and .workflow_run.id==52810215330 and .workflow_run.head_sha=="ecf2d09cb490f94c96fd3b0ef9152587690ba640"' /tmp/draft-artifact.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18266425132/zip" > /tmp/teacher-draft-qa.zip
+          echo 'cf7503a4eeab0e897e7a1211b8bd8d122591af8a1e8d2e71e7be6412f69d6aa0  /tmp/teacher-draft-qa.zip' | sha256sum --check
+          python3 - <<'PY'
+          import zipfile,pathlib
+          with zipfile.ZipFile('/tmp/teacher-draft-qa.zip') as z:
+              assert z.testzip() is None
+              assert z.namelist()==['TeacherHelper.apk'],z.namelist()
+              pathlib.Path('TeacherHelper.apk').write_bytes(z.read('TeacherHelper.apk'))
+          PY
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Check QA APK signature and identity
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+      - name: Start clean Android emulator and verify editor controls offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherdraftqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherdraftqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > draft-emulator.log 2>&1 &
+          python3 tests/ui/test-draft-actions.py
+          timeout 900 python3 tests/draft-device/run.py TeacherHelper.apk
+          adb uninstall ru.teacher.helper.qa
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          timeout 1000 bash tools/qa-release.sh
+      - name: Save editor and standard UI evidence (including failure evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-draft-device-proof
+          path: |
+            draft-device-proof/
+            ui-smoke/
+            draft-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
