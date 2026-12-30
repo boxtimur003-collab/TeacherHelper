@@ -9,7 +9,15 @@ package ru.teacher.helper
  *  2) «Вставьте пропущенные буквы» — слова с пропусками, в ответе те же слова с вставленными буквами.
  */
 object Solver {
-    class Result(val answer: String, val details: String, val brief: String = "")
+    data class WordStep(val original: String, val outcome: String, val explanation: String, val lookupWord: String? = null)
+    class Result(val answer: String, val details: String, val brief: String = "", val wordSteps: List<WordStep> = emptyList())
+    private fun explain(g: Gap): WordStep {
+        val selected = g.word?.let { Analyzer.caseLike(g.token, it) }.orEmpty()
+        val outcome = if (g.letters == null || selected.isBlank()) "Не определено" else "$selected · ${g.letters}"
+        val reason = if (g.letters == null || selected.isBlank()) "Не найдено надёжного варианта в локальной базе. Проверьте форму и контекст."
+            else (g.note ?: "Подбор по найденным формам локального словаря; отдельное орфографическое правило не установлено.") + if (g.sure) "" else " Нужна проверка по смыслу."
+        return WordStep(g.token, outcome, reason, selected.takeIf{g.letters!=null&&it.isNotBlank()})
+    }
 
     private class Gap(val token: String, val letters: String?, val word: String?, val sure: Boolean, val note: String? = null)
 
@@ -122,14 +130,14 @@ object Solver {
         for (w in cands) groups.getOrPut(qs.map { w[it] }.joinToString("")) { ArrayList() }.add(w)
         val pre = pat.substring(0, qs.first())
         val post = pat.substring(qs.last() + 1)
-        val (letters, sure) = decide(groups, pre, post)
+        val (letters, sure, reason) = decide(groups, pre, post)
         fun gap(l: String, s: Boolean, note: String? = null): Gap {
             val list = groups[l]!!
             return Gap(token, l, list.firstOrNull { Dict.isCommon(it) } ?: list.first(), s, note)
         }
-        if (sure) return gap(letters, true)
+        if (sure) return gap(letters, true, reason)
         // 1) по смыслу (приступить к делу / преступить закон)
-        paronym(groups, qs.first(), ctx)?.let { return gap(it, true, "по смыслу") }
+        paronym(groups, qs.first(), ctx)?.let { return gap(it, true, "Возможная смысловая пара ПРЕ/ПРИ; выбран вариант по совпадениям контекстных подсказок. Сравните значение слова с контекстом.") }
         // 2) по интернету: какой из вариантов есть в словаре
         if (online) {
             val pool = groups.filter { e -> e.value.any { Dict.isCommon(it) } }.ifEmpty { groups }
@@ -139,27 +147,26 @@ object Solver {
             }
             if (ok.size == 1) return gap(ok[0], true, "проверено по интернету")
         }
-        return gap(letters, false, "по частоте слов")
+        return gap(letters, false, reason)
     }
 
-    private fun decide(groups: Map<String, List<String>>, pre: String, post: String): Pair<String, Boolean> {
-        if (groups.size == 1) return groups.keys.first() to true
+    private fun decide(groups: Map<String, List<String>>, pre: String, post: String): Triple<String, Boolean, String> {
+        if (groups.size == 1) return Triple(groups.keys.first(), true, "Среди найденных локальных словарных форм буквы в пропуске совпадают; отдельное правило не установлено.")
         val common = groups.filter { e -> e.value.any { Dict.isCommon(it) } }
         val pool = if (common.isNotEmpty()) common else groups
-        if (pool.size == 1) return pool.keys.first() to true
+        if (pool.size == 1) return Triple(pool.keys.first(), true, "Выбран вариант из словаря ударений; другие словарные формы существуют, проверьте контекст.")
         val keys = pool.keys
-        // з/с: звонкая согласная после приставки — з, глухая — с
         if ("з" in keys && "с" in keys && post.isNotEmpty() && post[0] != '?') {
-            return (if (post[0] in VOICELESS) "с" else "з") to true
+            val l=if (post[0] in VOICELESS) "с" else "з"
+            return Triple(l,true,"Если пропуск на конце приставки З/С, перед глухой согласной пишется С, перед звонкой или гласной — З. Следующая буква: ${post[0]}; проверьте границу приставки.")
         }
-        // ы/и: после приставок на согласную пишется ы, кроме меж-, сверх- и иноязычных приставок
         if ("ы" in keys && "и" in keys) {
             val p = pre.lowercase()
-            return (if (KEEP_I.any { p.endsWith(it) }) "и" else "ы") to true
+            val keep=KEEP_I.any { p.endsWith(it) }
+            return Triple(if(keep)"и" else "ы",true,"Если корень начинается с И, после русской приставки на согласную обычно пишется Ы; после меж-, сверх- и ряда иноязычных приставок — И. Проверьте морфемы и исключения.")
         }
-        // иначе — буква, чьи слова встречаются в текстах чаще; уверенности нет (например, пре-/при-)
         val best = pool.maxByOrNull { e -> e.value.maxOf { Dict.freq(it) } * 1000L + e.value.count { Dict.isCommon(it) } }!!
-        return best.key to false
+        return Triple(best.key,false,"Выбран частотный словарный вариант; среди найденных вариантов букв есть ${keys.joinToString(" / ")}. По одному шаблону решение неоднозначно.")
     }
 
     /** Запасной путь, когда слова нет в словаре: определяем букву по правилу приставки. */
@@ -172,12 +179,12 @@ object Solver {
         // з/с в приставках бе(з/с)-, ра(з/с)-, во(з/с)-, и(з/с)-, ни(з/с)-, чере(з/с)-, чре(з/с)-
         if (Z_S_STEMS.any { pre.endsWith(it) } || pre == "и") {
             val l = if (post[0] in VOICELESS) "с" else "з"
-            return Gap(token, l, pre + l + post, true, "по правилу")
+            return Gap(token, l, pre + l + post, true, "Предполагаемая приставка З/С: перед глухой согласной пишется С, иначе З; следующая буква ${post[0]}. Форма не подтверждена словарём, проверьте морфемы.")
         }
         // ы/и после приставки на согласную перед корнем на и-: «подытог», но «межинститутский»
         if (post[0] !in NOT_CONS && CONS_PREFIXES.any { pre.endsWith(it) }) {
             val l = if (KEEP_I.any { pre.endsWith(it) }) "и" else "ы"
-            return Gap(token, l, pre + l + post, true, "по правилу")
+            return Gap(token, l, pre + l + post, true, "Предполагаемая приставка перед корнем на И: после русской приставки на согласную обычно Ы, после меж-, сверх- и ряда иноязычных приставок — И. Форма не подтверждена словарём, сверяйте контекст и исключения.")
         }
         return unknown
     }
@@ -211,11 +218,11 @@ object Solver {
         if (hits.isEmpty()) return null
         if (hits.size == 1) {
             val l = hits[0].toString()
-            return Gap(token, l, pre + l + post, true, "по основе слова")
+            return Gap(token, l, pre + l + post, true, "Подобрано по совпадениям полной формы или начала словарных слов; нужная форма не обязательно подтверждена. Проверьте контекст.")
         }
         if (hits.size == 2 && 'з' in hits && 'с' in hits && post.isNotEmpty()) {
             val l = if (post[0] in VOICELESS) "с" else "з"
-            return Gap(token, l, pre + l + post, true, "оба варианта есть в словаре, по правилу з/с")
+            return Gap(token, l, pre + l + post, true, "Найдены совпадения для двух вариантов по форме или основе; если это приставка З/С, перед глухой согласной пишется С, иначе З. Проверьте морфемы.")
         }
         val top = hits.maxByOrNull { Dict.freq(pre + it + post) } ?: hits[0]
         val l = top.toString()
@@ -290,6 +297,7 @@ object Solver {
         val det = StringBuilder()
         val doubt = ArrayList<String>()
         val brief = ArrayList<String>()
+        val wordSteps=ArrayList<WordStep>()
         var any = false
         for ((num, sec) in sections) {
             val rows = ROW.findAll(sec).toList()
@@ -306,6 +314,7 @@ object Solver {
                     val ctx = parts.firstOrNull { s in it }?.let { rowText.substring(it.first, it.last + 1) } ?: rowText
                     solveGap(t, ctx)
                 }
+                wordSteps.addAll(gaps.map(::explain))
                 val known = gaps.filter { it.letters != null }
                 val set = known.map { it.letters!! }.toSet()
                 val unknown = gaps.size - known.size
@@ -339,7 +348,7 @@ object Solver {
         if (doubt.isNotEmpty()) {
             out.append("\n\nСпорные слова (проверьте на gramota.ru): ").append(doubt.joinToString("; "))
         }
-        return Result(out.toString(), det.toString().trim(), briefText(brief))
+        return Result(out.toString(), det.toString().trim(), briefText(brief),wordSteps)
     }
 
     /** «-» — не распознано, «?» — буква подобрана, но уверенности нет. */
@@ -354,9 +363,10 @@ object Solver {
 
     private fun fill(text: String): Result? {
         val lines = ArrayList<String>()
-        val det = LinkedHashMap<String, String>()
+        val det = ArrayList<String>()
         val unresolved = LinkedHashSet<String>()
         val brief = ArrayList<String>()
+        val wordSteps=ArrayList<WordStep>()
         var resolved = 0
         var n = 0
         for (line in text.lines()) {
@@ -370,6 +380,7 @@ object Solver {
             for ((s, e, t) in toks) {
                 sb.append(line, last, s)
                 val g = solveGap(t, line)
+                val step=explain(g); wordSteps.add(step); det.add("${step.original} → ${step.outcome} — ${step.explanation}")
                 n++
                 brief.add(
                     when {
@@ -380,7 +391,6 @@ object Solver {
                 )
                 if (g.word != null) {
                     sb.append(Analyzer.caseLike(t, g.word))
-                    det[t] = "${g.word} (${g.letters})${g.note?.let { " — $it" } ?: ""}${if (g.sure) "" else " — не уверен"}"
                     resolved++
                     if (!g.sure) unresolved.add(t)
                 } else {
@@ -398,6 +408,6 @@ object Solver {
         if (unresolved.isNotEmpty()) {
             out.append("\n\nНе удалось определить уверенно (проверьте на gramota.ru): ").append(unresolved.joinToString(", "))
         }
-        return Result(out.toString(), det.entries.joinToString("\n") { "${it.key} → ${it.value}" }, briefText(brief))
+        return Result(out.toString(), det.joinToString("\n"), briefText(brief),wordSteps)
     }
 }

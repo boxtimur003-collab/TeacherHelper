@@ -26,15 +26,18 @@ internal object ExamSpeechCorpus {
         require(bad!=p[1] && p[1].matches(Regex("[а-яё-]+")) && p[2].isNotBlank()){line}
         Correction(p[0],bad,p[1],p[2])
     }.toList()
-    private fun questions(number:Int, rows:List<Correction>, intro:String):List<ExamQuestion> = rows.mapIndexed { i,r ->
+    private fun questions(number:Int, rows:List<Correction>, intro:String,
+                          offset:Int=0, distractorRows:List<Correction> = rows):List<ExamQuestion> = rows.mapIndexed { i,r ->
         // Four independent correctly formed contexts; the error position rotates.
-        val distractors=(1 until rows.size).asSequence().map{rows[(i+it*17)%rows.size]}
+        // The default pool and offset preserve historical questions byte-for-byte.
+        val index=i+offset
+        val distractors=(1 until distractorRows.size).asSequence().map{distractorRows[(index+it*17)%distractorRows.size]}
             .filter{it!==r && it.good!=r.good && it.bad!=r.bad && it.good!=r.bad}
             .distinctBy{it.good}.take(4).map{it.rendered(true)}.toMutableList()
         require(distractors.size==4)
-        distractors.add(i%5,r.rendered(false))
+        distractors.add(index%5,r.rendered(false))
         val prompt=intro+"\n\n"+distractors.joinToString("\n\n")
-        ExamQuestion("speech-ege-$number-"+(i+1).toString().padStart(3,'0'),ExamKind.EGE,number,prompt,emptyList(),r.good,
+        ExamQuestion("speech-ege-$number-"+(index+1).toString().padStart(3,'0'),ExamKind.EGE,number,prompt,emptyList(),r.good,
             "Исправление: "+r.rendered(true)+"\n"+r.note)
     }
 
@@ -136,6 +139,14 @@ internal object ExamSpeechCorpus {
         Изучение космических явлений невозможно без точных измерений в {астрологической} обсерватории.|астрономической|Астрономическая обсерватория наблюдает небесные тела; астрологический относится к предсказаниям по светилам.
         В театре закончилась серия {репетиторских} занятий актёров перед премьерой, на которых они отрабатывали мизансцены.|репетиционных|Репетиционный относится к репетиции спектакля; репетиторский связан с репетитором.
         В регистратуре нам дали {больной} лист по временной нетрудоспособности.|больничный|Больничный лист удостоверяет временную нетрудоспособность; больной — заболевший.
+    """) }
+
+    // Keep the 97 historically generated paronym questions intact; new primary
+    // contexts use that same old distractor pool rather than reshuffling it.
+    private val additionalParonyms by lazy { corrections("""
+        Перед концертом певица оставила костюм в {артистичной} уборной за сценой.|артистической|Артистическая уборная предназначена для артистов перед выходом на сцену; артистичный характеризует проявление артистизма.
+        Юрист процитировал {жилой} кодекс Российской Федерации.|жилищный|Кодекс о правовом регулировании жилья называется жилищным; жилой — предназначенный для проживания.
+        Школьник получил диплом за рассказ и стал {дипломатом} литературного конкурса.|дипломантом|Дипломантом называют участника, награждённого дипломом; дипломат занимается внешними отношениями государства.
     """) }
 
     /** A redundant expression: the deleted word is unique and sentence stays grammatical. */
@@ -248,6 +259,10 @@ internal object ExamSpeechCorpus {
         Опытным соперникам стало ясно, что новый спортсмен — крепкий {желудь}, победить его будет трудно.|орешек|«Крепкий орешек» — трудный противник или задача.
         Экзамены уже не за {холмами}, и мы усиленно готовимся.|горами|«Не за горами» — совсем скоро.
         Не стоит водить человека за {ухо} и обещать то, чего не сможешь сделать.|нос|«Водить за нос» — обманывать.
+        Замечание наставника попало не в бровь, а в {нос}: оно точно указало на причину ошибки.|глаз|Устойчивое сочетание «не в бровь, а в глаз» означает меткость замечания.
+        Известие о проверке свалилось как {дождь} на голову: никто не ожидал её сегодня.|снег|«Как снег на голову» говорят о чём-то внезапном и неожиданном.
+        Его догадка оказалась совершенно неверной: он попал пальцем в {облако}.|небо|Оборот «попасть пальцем в небо» употребляют, говоря об ошибочной догадке наугад.
+        После согласования плана работа пошла как по {маргарину}: больше не возникало затруднений.|маслу|«Идти как по маслу» — проходить легко, без помех.
     """,false) }
 
     private val grammaticalForms by lazy { corrections("""
@@ -364,7 +379,9 @@ internal object ExamSpeechCorpus {
     """) }
 
     val all:List<ExamQuestion> by lazy {
-        val n5=questions(5,paronyms,"В одном из предложений неверно употреблён выделенный пароним. Замените его подходящим паронимом, запишите слово в нужной форме.")
+        val paronymIntro="В одном из предложений неверно употреблён выделенный пароним. Замените его подходящим паронимом, запишите слово в нужной форме."
+        val n5=questions(5,paronyms,paronymIntro)+
+            questions(5,additionalParonyms,paronymIntro,offset=paronyms.size,distractorRows=paronyms)
         val n6=(redundant+replacedLexis).mapIndexed { i,r ->
             val answers=r.answer.split('~')
             val p=if(r.remove)"Устраните речевую избыточность: исключите лишнее слово и запишите его."

@@ -13,10 +13,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.*
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuthException
+import ru.teacher.helper.TeacherLoginDiagnostics.Issue
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -30,8 +36,14 @@ import kotlinx.coroutines.tasks.await
 internal object TeacherAccount {
     private var initialized = false
     @Volatile private var memoryOnly = false
+    private val readiness = TeacherAccountReadiness(
+        BuildConfig.AUTH_ENABLED,
+        { runCatching { FirebaseAuth.getInstance() }.getOrNull() },
+        { memoryOnly }
+    )
     @Synchronized fun initialize() {
         if (initialized) return
+        if (!BuildConfig.AUTH_ENABLED) { initialized = true; return }
         // Student reports must not remain in a persistent cache shared between accounts.
         memoryOnly = runCatching {
             FirebaseFirestore.getInstance().firestoreSettings =
@@ -40,22 +52,43 @@ internal object TeacherAccount {
         }.isSuccess
         initialized = true
     }
-    fun cloudReady(): Boolean = BuildConfig.AUTH_ENABLED && memoryOnly
-    fun auth(): FirebaseAuth? = if(!cloudReady()) null else runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    fun cloudReady(): Boolean = readiness.cloudReady()
+    fun auth(): FirebaseAuth? = readiness.auth()
+    fun accountIssue(authAvailable: Boolean): Issue? = readiness.accountIssue(authAvailable)
+    private class LoginFailure(val issue: Issue): Exception()
+    private fun credentialIssue(e: Exception): Issue = when(e) {
+        is NoCredentialException -> Issue.NO_CREDENTIAL
+        is GetCredentialProviderConfigurationException -> Issue.PROVIDER_CONFIG
+        is GetCredentialUnsupportedException -> Issue.UNSUPPORTED
+        is GetCredentialInterruptedException -> Issue.INTERRUPTED
+        else -> Issue.GOOGLE_OTHER
+    }
     suspend fun signIn(context: Context) {
-        check(BuildConfig.AUTH_ENABLED) { "Вход доступен в подписанной версии приложения." }
-        val auth = auth() ?: error("Не удалось подключиться к сервису аккаунтов.")
-        val manager = CredentialManager.create(context)
-        val option = GetSignInWithGoogleOption.Builder(context.getString(R.string.default_web_client_id)).build()
-        val result = manager.getCredential(context, GetCredentialRequest.Builder().addCredentialOption(option).build())
+        if(!BuildConfig.AUTH_ENABLED) throw LoginFailure(Issue.RELEASE_REQUIRED)
+        val auth = auth() ?: throw LoginFailure(Issue.AUTH_UNAVAILABLE)
+        val result = try {
+            val manager = CredentialManager.create(context)
+            val option = GetSignInWithGoogleOption.Builder(context.getString(R.string.default_web_client_id)).build()
+            manager.getCredential(context, GetCredentialRequest.Builder().addCredentialOption(option).build())
+        } catch(e: CancellationException) { throw e }
+          catch(e: GetCredentialCancellationException) { throw e }
+          catch(e: Exception) { throw LoginFailure(credentialIssue(e)) }
         val credential = result.credential
-        check(credential is CustomCredential &&
-            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) { "Google не вернул данные входа." }
-        val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
-        val user = auth.signInWithCredential(GoogleAuthProvider.getCredential(token,null)).await().user
+        if(credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+            throw LoginFailure(Issue.GOOGLE_RESPONSE)
+        val token = try { GoogleIdTokenCredential.createFrom(credential.data).idToken }
+            catch(e: CancellationException) { throw e }
+            catch(e: Exception) { throw LoginFailure(Issue.GOOGLE_RESPONSE) }
+        if(token.isBlank()) throw LoginFailure(Issue.GOOGLE_RESPONSE)
+        val user = try { auth.signInWithCredential(GoogleAuthProvider.getCredential(token,null)).await().user }
+            catch(e: CancellationException) { throw e }
+            catch(e: FirebaseNetworkException) { throw LoginFailure(Issue.NETWORK) }
+            catch(e: FirebaseTooManyRequestsException) { throw LoginFailure(Issue.RATE_LIMIT) }
+            catch(e: FirebaseAuthException) { throw LoginFailure(TeacherLoginDiagnostics.firebase(e.errorCode)) }
+            catch(e: Exception) { throw LoginFailure(Issue.FIREBASE_OTHER) }
         if(user?.isEmailVerified != true) {
             auth.signOut()
-            error("Не удалось подтвердить адрес Google.")
+            throw LoginFailure(Issue.UNVERIFIED)
         }
     }
     suspend fun signOut(context: Context) {
@@ -64,10 +97,8 @@ internal object TeacherAccount {
     }
     fun message(e: Throwable): String = when(e) {
         is GetCredentialCancellationException -> ""
-        is NoCredentialException -> "На устройстве нет доступного Google-аккаунта. Добавьте его в настройках Android."
-        is FirebaseNetworkException -> "Нет связи с сервисом входа. Проверьте интернет."
-        is IllegalStateException -> e.message.orEmpty().take(120)
-        else -> "Не удалось войти через Google. Проверьте интернет и обновление сервисов Google Play."
+        is LoginFailure -> e.issue.userMessage()
+        else -> Issue.UNEXPECTED.userMessage()
     }
 }
 
@@ -107,6 +138,7 @@ internal fun TeacherAccountCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val user = accountUser()
+    val canSignIn = TeacherAccount.auth() != null
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     Text("Аккаунт", style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
@@ -116,23 +148,26 @@ internal fun TeacherAccountCard() {
             Text(user?.email ?: "Войдите через Google, чтобы получать и назначать работы. Словари, тесты и локальный ИИ доступны и без аккаунта.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             if (user==null) {
                 Button(onClick={
-                    scope.launch {
+                    if(!busy && canSignIn) {
                         busy=true; message=""
-                        try { TeacherAccount.signIn(context) }
-                        catch(e: CancellationException){throw e}
-                        catch(e: Exception){message=TeacherAccount.message(e)}
-                        finally{busy=false}
+                        scope.launch {
+                            try { TeacherAccount.signIn(context) }
+                            catch(e: CancellationException){throw e}
+                            catch(e: Exception){message=TeacherAccount.message(e)}
+                            finally{busy=false}
+                        }
                     }
-                }, modifier=Modifier.fillMaxWidth(),enabled=!busy && TeacherAccount.cloudReady()) {
+                }, modifier=Modifier.fillMaxWidth(),enabled=!busy && canSignIn) {
                     if(busy) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
                     else { Text("G",fontWeight=FontWeight.Bold);Spacer(Modifier.width(10.dp));Text("Войти через Google") }
                 }
-                if(!BuildConfig.AUTH_ENABLED) Text("Google-вход доступен только в подписанном релизе.", style=MaterialTheme.typography.bodySmall)
-                else if(!TeacherAccount.cloudReady()) Text("Облачные работы временно недоступны. Локальные функции работают.",style=MaterialTheme.typography.bodySmall)
             } else {
                 OutlinedButton(onClick={
                     scope.launch { busy=true;try { TeacherAccount.signOut(context) } finally{busy=false} }
                 },enabled=!busy) { Text("Выйти из аккаунта") }
+            }
+            TeacherAccount.accountIssue(canSignIn)?.let { issue ->
+                Text(issue.userMessage(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(message.isNotEmpty()) Text(message,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
         }

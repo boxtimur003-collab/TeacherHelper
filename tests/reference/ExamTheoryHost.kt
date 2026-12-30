@@ -1,0 +1,137 @@
+package ru.teacher.helper
+
+import java.io.File
+import kotlin.random.Random
+
+fun main(args:Array<String>){
+    if(args.isNotEmpty()){
+        val prepared=File(args.single()).inputStream().use{ExamSnapshot.read(it)}
+        check(ExamBank.installPrepared(prepared));println("Prepared bank: ${prepared.size} entries")
+    }
+    val e=ExamTheory.lessons(ExamKind.EGE)
+    val o=ExamTheory.lessons(ExamKind.OGE)
+    check(e.map{it.topic.number}==(1..27).toList())
+    check(o.map{it.topic.number}==(1..13).toList())
+    check((e+o).all{it.guide.plan.isNotBlank()&&it.guide.example.isNotBlank()&&it.rules().size==it.guide.keys.size})
+    val allLessons=e+o
+    check(allLessons.all{it.detail.rules.size>=3&&it.detail.cautions.size>=2&&it.detail.examples.size>=2})
+    check(allLessons.flatMap{it.detail.searchable()}.all{it.length>22})
+    check(allLessons.map{it.detail}.toSet().size==40)
+    check(ExamTheory.search(ExamKind.EGE,"№9 росток").single().detail.cautions.any{"Росток" in it})
+    check(ExamTheory.search(ExamKind.EGE,"№10 взимать").single().detail.cautions.any{"взимать" in it})
+    check(ExamTheory.search(ExamKind.EGE,"№15 стеклянный").single().topic.number==15)
+    check(ExamTheory.search(ExamKind.OGE,"№2 односоставные").single().detail.rules.any{"Односоставные" in it})
+    check(ExamTheory.search(ExamKind.OGE,"№9 примыкание").single().topic.number==9)
+    check(ExamTheory.search(ExamKind.OGE,"№7 взимать").single().related.any{it.id==10})
+    check(ExamTheory.search(ExamKind.OGE,"№5 стыке союзов").single().related.any{it.id==20})
+    check(o.filter{it.topic.number in 4..7}.map{it.related.size}==listOf(6,6,7,7))
+    check((e+o.filter{it.topic.number !in 4..7}).all{it.related.isEmpty()})
+    check(ExamTheory.search(ExamKind.EGE,"№15").single().topic.number==15)
+    println("THEORY CONTENT PASS: ${allLessons.size} lessons, ${allLessons.sumOf{it.detail.rules.size}} rule paragraphs, ${allLessons.sumOf{it.detail.cautions.size}} exceptions/cautions, ${allLessons.sumOf{it.detail.examples.size}} explained examples")
+    check(ExamTheory.search(ExamKind.OGE,"задание 27").isEmpty())
+    check(ExamTheory.search(ExamKind.EGE,"приставки").any{it.topic.number==10})
+    check(ExamTheory.search(ExamKind.OGE,"сочинение").any{it.topic.number==13})
+
+    fun catalog(query:String,selected:String="EGE")=ExamTopicSearch.catalog(query,selected).map{(kind,t)->kind to t.number}
+    fun checkEge10(query:String){
+        check(catalog(query)==listOf(ExamKind.EGE to 10)){"Catalog: $query -> ${catalog(query)}"}
+        check(ExamTheory.search(ExamKind.EGE,query).single().topic.number==10){"Theory: $query"}
+        check(ExamTheory.search(ExamKind.OGE,query).isEmpty()){ "Mixed exam: $query" }
+    }
+    val exact=listOf("№5","№ 5","задание №5","5-е задание","номер 5","5.")
+    exact.forEach{q->
+        check(catalog(q)==listOf(ExamKind.OGE to 5,ExamKind.EGE to 5)){"Exact: $q -> ${catalog(q)}"}
+        check(ExamTheory.search(ExamKind.OGE,q).single().topic.number==5)
+        check(ExamTheory.search(ExamKind.EGE,q).single().topic.number==5)
+    }
+    val ege10=listOf("ЕГЭ № 10","ЕГЭ№10","задание №10 ЕГЭ","ЕГЭ задание № 10","EGE 10","ЕГЭ 10-е задание","ЕГЭ №10: приставки","ЕГЭ задание 10 приставки","ЕГЭ\u00a0№\u202f10", "ЕГЭ: №10", "ЕГЭ, задание №10", "№10, ЕГЭ", "ЕГЭ №10, приставки", "ЕГЭ: задание №10, приставки")
+    ege10.forEach(::checkEge10)
+    check(catalog("задание №10")==listOf(ExamKind.OGE to 10,ExamKind.EGE to 10))
+    check(ExamTheory.search(ExamKind.EGE,"задание №10").single().topic.number==10)
+    check(catalog("ОГЭ: №10")==listOf(ExamKind.OGE to 10))
+    check(ExamTheory.search(ExamKind.OGE,"ОГЭ: №10").single().topic.number==10)
+    check(ExamTheory.search(ExamKind.EGE,"ОГЭ: №10").isEmpty())
+    check(catalog("ЕГЭ:").size==26&&catalog("ОГЭ,").size==11)
+    check(listOf("ЕГЭ: №10", "№10, ЕГЭ", "ЕГЭ №10, приставки").none(ExamTopicSearch::allowStudy))
+    check(catalog("ОГЭ №10")==listOf(ExamKind.OGE to 10))
+    check(ExamTheory.search(ExamKind.OGE,"ОГЭ №10").single().topic.number==10)
+    check(catalog("ОГЭ").size==11&&catalog("ЕГЭ").size==26)
+    check(catalog("","OGE").size==11&&catalog("","EGE").size==26&&catalog("","STUDY").isEmpty())
+    check(catalog("Н/НН").any{it==ExamKind.EGE to 15})
+    check(catalog("ЕГЭ приставки")==listOf(ExamKind.EGE to 10))
+    check(ExamTopicSearch.allowStudy("")&&ExamTopicSearch.allowStudy("Н/НН")&&ExamTopicSearch.allowStudy("приставки"))
+    check(listOf("№5","задание №10","ЕГЭ приставки","№","№100").none(ExamTopicSearch::allowStudy))
+    check(ExamTheory.search(ExamKind.EGE,"Н/НН").any{it.topic.number==15})
+    val invalid=listOf("№100","№ 0","№ -5","5–7","№ 5, 6","5 10","ЕГЭ и ОГЭ №5","№10 несуществующая тема","№", "ЕГЭ: №5, 6", "ЕГЭ: 5–7", "ЕГЭ: -5", "ЕГЭ, ОГЭ №5", "ЕГЭ: №10, несуществующая тема", "№10, 11 ЕГЭ")
+    invalid.forEach{q->
+        check(catalog(q).isEmpty()){ "Unexpected catalog: $q -> ${catalog(q)}" }
+        check(ExamTheory.search(ExamKind.EGE,q).isEmpty()){ "Unexpected EGE theory: $q" }
+        check(ExamTheory.search(ExamKind.OGE,q).isEmpty()){ "Unexpected OGE theory: $q" }
+    }
+    check(catalog("ЕГЭ №27").isEmpty()) // Writing not in numeric practice chooser.
+    check(ExamTheory.search(ExamKind.EGE,"ЕГЭ №27").single().topic.section=="Письменная часть")
+    check(ExamTheory.search(ExamKind.OGE,"ОГЭ №1").single().topic.section=="Письменная часть")
+    check(ExamTheory.search(ExamKind.OGE,"ОГЭ №13").single().topic.section=="Письменная часть")
+
+    // Actual parent state and route reducer, exercised with the real theory catalog and bank.
+    val explicit=TheoryNavigation().enter("EGE",ExamKind.EGE,"ОГЭ №10")
+    check(explicit.mode=="OGE"&&explicit.query=="ОГЭ №10")
+    check(ExamTheory.search(ExamKind.valueOf(explicit.mode),explicit.query).single().topic.number==10)
+    val opened=explicit.toggle("OGE-10")
+    check(opened.selectMode("OGE")==opened) // tapping the already selected tab must not erase search.
+    check(opened.enter("EGE",ExamKind.EGE,"ОГЭ №10")==opened) // Back -> reopen unchanged chooser.
+    val onOtherTab=opened.selectMode("EGE").editSearch("№15").toggle("EGE-15")
+    check(onOtherTab.enter("EGE",ExamKind.EGE,"ОГЭ №10")==onOtherTab)
+    check(onOtherTab.mode=="EGE"&&onOtherTab.query=="№15"&&onOtherTab.opened=="EGE-15")
+    val newChooser=onOtherTab.enter("OGE",ExamKind.OGE,"ЕГЭ №23")
+    check(newChooser.mode=="EGE"&&newChooser.query=="ЕГЭ №23"&&newChooser.opened.isEmpty())
+    check(ExamTheory.search(ExamKind.EGE,newChooser.query).single().topic.number==23)
+    val changedExam=onOtherTab.enter("OGE",ExamKind.OGE,"")
+    check(changedExam.mode=="OGE"&&changedExam.query.isEmpty())
+    val route=opened.practice(ExamKind.OGE,10)!!
+    check(opened.practice(ExamKind.EGE,10)==null&&opened.practice(ExamKind.OGE,13)==null)
+    check(route.kind==ExamKind.OGE&&route.number==10&&route.chooserQuery=="ОГЭ №10")
+    check(catalog(route.chooserQuery,route.kind.name)==listOf(ExamKind.OGE to 10))
+    val practice=ExamBank.practice(route.kind,route.number,10,emptySet(),Random(3))
+    check(practice.size==10&&practice.all{it.exam==ExamKind.OGE&&it.number==10})
+    // Reopen after practice: same exact chooser destination but previous theory lesson/search retained.
+    check(route.next.enter(route.kind.name,route.kind,route.chooserQuery)==route.next)
+    check(route.next.query==opened.query&&route.next.opened==opened.opened)
+    val differentTheorySearch=TheoryNavigation().enter("EGE",ExamKind.EGE,"ЕГЭ №15")
+        .selectMode("OGE").editSearch("грамматические").toggle("OGE-2")
+    val differentRoute=differentTheorySearch.practice(ExamKind.OGE,2)!!
+    check(catalog(differentRoute.chooserQuery)==listOf(ExamKind.OGE to 2))
+    check(differentRoute.next.enter("OGE",ExamKind.OGE,differentRoute.chooserQuery).query=="грамматические")
+    check(differentRoute.next.enter("OGE",ExamKind.OGE,"ОГЭ №3").query=="ОГЭ №3")
+    val written=TheoryNavigation().enter("EGE",ExamKind.EGE,"ОГЭ №13")
+    check(ExamTheory.search(ExamKind.OGE,written.query).single().topic.number==13&&written.practice(ExamKind.OGE,13)==null)
+    val rules=opened.selectMode("rules").selectSection("PUNCTUATION").editSearch("запятая").toggle("participle")
+    check(rules.practice(ExamKind.OGE,10)==null&&rules.enter("EGE",ExamKind.EGE,"ОГЭ №10")==rules)
+    check(TheoryNavigation.restore(rules.saved())==rules)
+    check(TheoryNavigation.restore(differentRoute.next.saved())==differentRoute.next)
+    check(TheoryNavigation.restore(listOf("bad"))==null)
+    println("THEORY NAVIGATION PASS: exact exam-qualified entry, same-tab search preservation, Back/reopen, intentional new chooser query, numeric practice routing, wrong-exam and writing rejection, save/restore")
+
+    // Exercise the same numeric bank path as the theory card's practice callback.
+    var pools=0
+    for(kind in ExamKind.entries){
+        for(topic in ExamBank.topics(kind)){
+            val chosenQuery="${kind.label} задание №${topic.number}"
+            check(catalog(chosenQuery)==listOf(kind to topic.number))
+            check(ExamTheory.search(kind,chosenQuery).single().topic.number==topic.number)
+            val pool=ExamBank.pool(kind,topic.number)
+            check(pool.isNotEmpty())
+            val first=ExamBank.practice(kind,topic.number,10,emptySet(),Random(100+topic.number))
+            check(first.size==minOf(10,pool.size)&&first.all{it.exam==kind&&it.number==topic.number})
+            check(first.map{it.id}.toSet().size==first.size&&first.all{ExamBank.find(it.id)==it})
+            val seen=first.map{it.id}.toSet()
+            val second=ExamBank.practice(kind,topic.number,10,seen,Random(200+topic.number))
+            val fresh=pool.count{it.id !in seen}
+            if(fresh>0)check(second.size==minOf(10,fresh)&&second.none{it.id in seen})
+            check(second.all{it.exam==kind&&it.number==topic.number})
+            pools++
+        }
+    }
+    check(pools==37)
+    println("Exam theory: 27 EGE / 13 OGE; exact search variants, wrong-exam and invalid-number filtering; 37 bank routes and no-repeat practice passed (${ExamBank.questions.size} exercises)")
+}

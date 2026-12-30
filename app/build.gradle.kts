@@ -56,7 +56,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 
     // словари читаются прямо из APK, поэтому не сжимаем
-    androidResources { noCompress += listOf("txt", "gguf") }
+    androidResources { noCompress += listOf("txt", "gguf", "morph") }
 }
 
 dependencies {

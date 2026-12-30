@@ -60,6 +60,8 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
     var mode by rememberSaveable { mutableStateOf(MultiMode.SOLVE) }
     var referencePage by rememberSaveable { mutableStateOf(false) }
     var historyPage by rememberSaveable { mutableStateOf(false) }
+    var wordPage by rememberSaveable { mutableStateOf(false) }
+    var wordQuery by rememberSaveable { mutableStateOf("") }
     var refSection by rememberSaveable { mutableStateOf(LanguageReference.Section.SPELLING) }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedTask by rememberSaveable { mutableIntStateOf(0) }
@@ -72,6 +74,13 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
     var notify by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
+
+    fun openWord(input:String?=null) {
+        if(busy)return
+        if(input!=null) wordQuery=Wiktionary.normalizeWord(input) ?: return
+        wordPage=true; referencePage=false; historyPage=false
+        focus.clearFocus()
+    }
 
     fun replaceDraft(value: String) {
         val limited = value.take(DRAFT_LIMIT)
@@ -113,7 +122,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
             try {
                 val result = withContext(Dispatchers.Default) {
                     when (chosen) {
-                        MultiMode.WORDS -> MultiReport(chosen, analysis = Analyzer.run(raw, useStress, useSpell, false))
+                        MultiMode.WORDS -> MultiReport(chosen, analysis = Analyzer.run(raw, useStress, useSpell, false, explainWords=true))
                         MultiMode.COMMAS -> MultiReport(chosen, hints = LanguageReference.punctuationHints(raw))
                         MultiMode.SOLVE -> {
                             // Existing deterministic OCR gap cleanup; no dependency on Agent or network.
@@ -121,8 +130,9 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                                 .replace(raw.replace('\u00a0', ' ')) { it.groupValues[1] + it.groupValues[2] }
                             val byTask = Tasks.handle(clean, task)
                             val byGap = if (byTask == null) Solver.run(clean, online = false) else null
-                            MultiReport(chosen, solved = byTask ?: byGap,
-                                analysis = if (byTask == null && byGap == null) Analyzer.run(raw, true, true, false) else null)
+                            val solved=byTask ?: byGap
+                            MultiReport(chosen, solved = solved,
+                                analysis = if (solved == null || solved.wordSteps.isEmpty()) Analyzer.run(raw, true, true, false, explainWords=true) else null)
                         }
                     }
                 }
@@ -139,8 +149,8 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
         }
     }
 
-    LaunchedEffect(report, referencePage, historyPage) {
-        if (report != null && !referencePage && !historyPage) list.animateScrollToItem(1)
+    LaunchedEffect(report, referencePage, historyPage, wordPage) {
+        if (report != null && !referencePage && !historyPage && !wordPage) list.animateScrollToItem(1)
     }
 
     fun import(uri: Uri, photoFile: File? = null) {
@@ -173,6 +183,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                     if (notify.isEmpty()) notify = "Текст добавлен. Проверьте, как распознаны буквы и знаки, перед запуском."
                     referencePage = false
                     historyPage = false
+                    wordPage = false
                     list.scrollToItem(0)
                 }
             } catch (e: CancellationException) {
@@ -227,22 +238,27 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip(selected = !referencePage && !historyPage, onClick = {
-                referencePage = false; historyPage = false
+            FilterChip(selected = !referencePage && !historyPage && !wordPage, onClick = {
+                referencePage = false; historyPage = false; wordPage=false
             }, label = { Text("Текст") }, enabled = !busy)
+            FilterChip(selected = wordPage, onClick = { openWord() },
+                label = { Text("Слово") }, enabled = !busy)
             FilterChip(selected = referencePage, onClick = {
-                referencePage = true; historyPage = false
+                referencePage = true; historyPage = false; wordPage=false
             }, label = { Text("Справочник") }, enabled = !busy)
             FilterChip(selected = historyPage, onClick = {
-                historyPage = true; referencePage = false
+                historyPage = true; referencePage = false; wordPage=false
             }, label = { Text("История") }, enabled = !busy)
         }
         HorizontalDivider()
-        if (historyPage) {
+        if (wordPage) {
+            WordAnalysisPage(wordQuery,{wordQuery=it},ready,Modifier.weight(1f))
+        } else if (historyPage) {
             LegacyArchivePage(Modifier.weight(1f)) { text ->
                 appendDraft(text)
                 historyPage = false
                 referencePage = false
+                wordPage = false
             }
         } else if (referencePage) {
             ReferencePage(refSection, query, { refSection = it }, { query = it }, Modifier.weight(1f),ready)
@@ -311,13 +327,15 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                             AssistChip(onClick = { confirmClear = true }, enabled = field.text.isNotBlank() && !busy, label = { Text("Очистить") })
                         }
                         val selectedWord=remember(field.selection,field.text){
-                            if(field.selection.collapsed)null else ReferenceLookup.word(field.text.substring(
-                                minOf(field.selection.start,field.selection.end),maxOf(field.selection.start,field.selection.end)))
+                            Wiktionary.selectedWord(field.text,field.selection.start,field.selection.end)
                         }
                         if(selectedWord!=null) {
-                            OutlinedButton(onClick={query=selectedWord;refSection=LanguageReference.Section.SPELLING;referencePage=true;historyPage=false},enabled=!busy,modifier=Modifier.fillMaxWidth()){
-                                Text("Сверить слово «$selectedWord»")
+                            OutlinedButton(onClick={openWord(selectedWord)},enabled=!busy,modifier=Modifier.fillMaxWidth()){
+                                Text("Разобрать слово «$selectedWord»")
                             }
+                        } else if(!field.selection.collapsed) {
+                            Text("Для отдельного разбора выделите одно целое слово без пропусков. Несколько слов можно проверить кнопкой «Проверить слова».",
+                                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (notify.isNotEmpty()) Text(notify, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Способ проверки", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
@@ -362,9 +380,12 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.animateContentSize()) {
                             Text("Результат", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            result.solved?.let { SolvedCard(it) { clip.setText(AnnotatedString(it.answer)); notify = "Ответ скопирован." } }
+                            result.solved?.let {
+                                SolvedCard(it) { clip.setText(AnnotatedString(it.answer)); notify = "Ответ скопирован." }
+                                if(it.wordSteps.isEmpty()) Text("Для этого типа надёжный разбор решения каждого слова пока недоступен. Ниже — только словарная проверка распознанных слов.",style=MaterialTheme.typography.bodySmall)
+                            }
                             result.analysis?.let { analysis ->
-                                Text(if (result.mode == MultiMode.SOLVE) "Готовый ответ не найден. Разбор по словарю:" else "Разбор по словарю:", style = MaterialTheme.typography.bodyMedium)
+                                Text(if (result.mode == MultiMode.SOLVE && result.solved==null) "Готовый ответ не найден. Разбор по словарю:" else "Разбор по словарю:", style = MaterialTheme.typography.bodyMedium)
                                 DictionaryResult(analysis, result.mode == MultiMode.SOLVE || spell, result.mode == MultiMode.SOLVE || stress,
                                     onLookup={word->query=word;refSection=LanguageReference.Section.SPELLING;referencePage=true;historyPage=false}) { from, to ->
                                     replaceDraft(Analyzer.replaceToken(field.text, from, to))
@@ -390,6 +411,25 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                                 }
                                 OutlinedButton(onClick = { refSection = LanguageReference.Section.PUNCTUATION; query = ""; referencePage = true }, modifier = Modifier.fillMaxWidth()) {
                                     Text("Открыть справочник по запятым")
+                                }
+                            }
+                        }
+                    }
+                    val steps=result.solved?.wordSteps?.takeIf{it.isNotEmpty()} ?: result.analysis?.wordSteps.orEmpty()
+                    if(steps.isNotEmpty()){
+                        item {
+                            Text("Разбор слов · ${steps.size}",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+                            Text("Отдельно для распознанных слов, в порядке проверки. Остальные части задания этим списком не проверены.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        items(steps.size,key={i->"word-step-$i"}) { i ->
+                            val step=steps[i]
+                            OutlinedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)){
+                                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                    Text("${i+1}. ${step.original}",fontWeight=FontWeight.SemiBold)
+                                    if(step.outcome.isNotBlank())Text(step.outcome,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.primary)
+                                    Text(step.explanation,style=MaterialTheme.typography.bodyMedium)
+                                    val word=step.lookupWord?.let(Wiktionary::normalizeWord) ?: Wiktionary.normalizeWord(step.original)
+                                    if(word!=null) TextButton(onClick={openWord(word)},enabled=!busy){Text("Разобрать слово «$word»")}
                                 }
                             }
                         }
@@ -440,7 +480,7 @@ private fun TaskPicker(selected:Int,onClose:()->Unit,onSelect:(Int)->Unit){
     }
 }
 
-private data class LocalWordResult(val known:Boolean,val forms:List<String>,val suggestions:List<String>)
+private data class LocalWordResult(val known:Boolean,val forms:List<String>,val suggestions:List<String>,val invalidStress:Boolean)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -462,7 +502,9 @@ private fun WordReferenceCard(query:String,ready:Boolean) {
                         checking=true;status=""
                         try{checked=withContext(Dispatchers.Default){
                             val exact=Dict.exactKnown(word)
-                            LocalWordResult(exact,ReferenceLookup.stressed(word,Dict.stressPositions(word)),if(exact)emptyList()else Dict.suggest(word,6))
+                            val positions=Dict.stressPositions(word)
+                            val invalid=ReferenceLookup.hasInvalidStressPosition(word,positions)
+                            LocalWordResult(exact,if(invalid)emptyList()else ReferenceLookup.stressed(word,positions),if(exact)emptyList()else Dict.suggest(word,6),invalid)
                         }}catch(e:CancellationException){throw e}
                         catch(e:Exception){status="Локальный поиск не завершён"}
                         finally{checking=false}
@@ -472,7 +514,8 @@ private fun WordReferenceCard(query:String,ready:Boolean) {
                 if(checking)LinearProgressIndicator(Modifier.fillMaxWidth())
                 checked?.let{data->
                     Text(if(data.known)"Точная форма есть в локальной базе." else "Точная форма не найдена в локальной базе.")
-                    if(data.forms.isNotEmpty())Text("Ударение: "+data.forms.joinToString(" / "))
+                    if(data.invalidStress)Text("Позиция в локальном словаре непригодна для проверки ударения. Сверьте по другому словарю.",style=MaterialTheme.typography.bodySmall)
+                    else if(data.forms.isNotEmpty())Text("Ударение: "+data.forms.joinToString(" / "))
                     else Text("Данные об ударении отсутствуют.",style=MaterialTheme.typography.bodySmall)
                     if(data.suggestions.isNotEmpty())Text("Возможные формы: "+data.suggestions.joinToString(", "),style=MaterialTheme.typography.bodySmall)
                     Text("База не заменяет современный академический словарь; омонимы сверяйте по смыслу.",style=MaterialTheme.typography.bodySmall)
@@ -556,6 +599,14 @@ private fun DictionaryResult(result: Analysis, spell: Boolean, stress: Boolean, 
                 }
             }
             if (items.size > 80) Text("Показаны первые 80 слов. Проверяйте большой текст по частям.")
+        }
+    }
+    if (stress && result.stressIssues.isNotEmpty()) {
+        Text("Проверьте указанное ударение", style = MaterialTheme.typography.titleMedium)
+        Text("Показан единственный вариант из локального словаря; черновик не изменён.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        result.stressIssues.take(80).forEach { (original, expected) ->
+            SelectionContainer { Text("$original → $expected") }
         }
     }
     if (stress && result.ambiguous.isNotEmpty()) {

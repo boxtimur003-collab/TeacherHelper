@@ -20,8 +20,14 @@ internal object ReferenceLookup {
             Source.GOOGLE_GRAMOTA -> "https://www.google.com/search?q="+URLEncoder.encode("site:gramota.ru $w","UTF-8")
         }
     }
+    fun validStressPosition(word:String,position:Int):Boolean =
+        position in 1..word.length && word[position-1].lowercaseChar() in "аеёиоуыэюя"
+    fun hasInvalidStressPosition(word:String,positions:List<Int>):Boolean =
+        positions.any{!validStressPosition(word,it)}
+    // A caller may use this display formatter for explicitly selected valid positions.
+    // Confidence in the dictionary record must be checked separately as a whole.
     fun stressed(word:String,positions:List<Int>):List<String> = positions.distinct().sorted().filter {
-        it in 1..word.length && word[it-1].lowercaseChar() in "аеёиоуыэюя"
+        validStressPosition(word,it)
     }.map {
         if(word[it-1].lowercaseChar()=='ё')word else word.substring(0,it)+"\u0301"+word.substring(it)
     }.distinct()

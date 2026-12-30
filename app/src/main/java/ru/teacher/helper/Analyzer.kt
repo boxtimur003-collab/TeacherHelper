@@ -22,6 +22,9 @@ data class Analysis(
     val details: String? = null,
     /** Короткий ответ: «1 и», «2 ы», «3 -»; для кнопки «Ответ». */
     val brief: String? = null,
+    val wordSteps: List<Solver.WordStep> = emptyList(),
+    /** Введённое ударение и единственный другой вариант локального словаря. */
+    val stressIssues: List<Pair<String, String>> = emptyList(),
 )
 
 /** Ставит ударения, находит орфографические ошибки и подбирает слова по шаблону с пропущенными буквами. */
@@ -29,6 +32,10 @@ object Analyzer {
     private val WORD = Regex("[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*")
     // «слово-подобный» отрезок: буквы и знаки пропуска (точка, многоточие, подчёркивание)
     private val RUN = Regex("[А-Яа-яЁё._…]+(?:-[А-Яа-яЁё]+)*")
+    // В текстовой проверке знак ударения относится к предыдущей букве, а не разделяет слово.
+    // Исходные шаблоны для Solver.gapTokens не меняются.
+    private val MARKED_WORD = Regex("[А-Яа-яЁё][А-Яа-яЁё\u0301]*(?:[-‑][А-Яа-яЁё][А-Яа-яЁё\u0301]*)*")
+    private val MARKED_RUN = Regex("[А-Яа-яЁё._…\u0301]+(?:[-‑][А-Яа-яЁё\u0301]+)*")
     private val RED = SpanStyle(color = Color(0xFFF28B82), textDecoration = TextDecoration.Underline)
     private val YELLOW = SpanStyle(color = Color(0xFFFDD663))
     private val BLUE = SpanStyle(color = Color(0xFF8AB4F8), fontWeight = FontWeight.Bold)
@@ -44,9 +51,16 @@ object Analyzer {
     private fun isLetter(c: Char) = c in 'А'..'я' || c == 'Ё' || c == 'ё'
 
     private fun mark(w: String, pos: Int): String {
-        if (pos < 1 || pos > w.length) return w
+        if (!ReferenceLookup.validStressPosition(w,pos)) return w
         if (w[pos - 1].lowercaseChar() == 'ё') return w // ё всегда ударная
         return w.substring(0, pos) + ACUTE + w.substring(pos)
+    }
+
+    private fun suppliedStress(w: String): List<Int> = buildList {
+        var letters = 0
+        for (c in w) {
+            if (c == '\u0301') add(letters) else letters++
+        }
     }
 
     private fun sentenceStart(t: String, i: Int): Boolean {
@@ -77,9 +91,11 @@ object Analyzer {
         return Kind.PATTERN
     }
 
-    private fun tokenize(text: String): List<Tok> {
+    private fun tokenize(text: String, includeStress: Boolean = false): List<Tok> {
         val res = ArrayList<Tok>()
-        for (m in RUN.findAll(text)) {
+        val runs = if (includeStress) MARKED_RUN else RUN
+        val words = if (includeStress) MARKED_WORD else WORD
+        for (m in runs.findAll(text)) {
             val origA = m.range.first
             var a = origA
             var b = m.range.last + 1
@@ -98,7 +114,7 @@ object Analyzer {
             if (k != null) {
                 res.add(Tok(start, b, k))
             } else {
-                for (w in WORD.findAll(core)) res.add(Tok(a + w.range.first, a + w.range.last + 1, Kind.WORD))
+                for (w in words.findAll(core)) res.add(Tok(a + w.range.first, a + w.range.last + 1, Kind.WORD))
             }
         }
         return res
@@ -106,6 +122,12 @@ object Analyzer {
 
     /** Подбирает слова под шаблон: каждый пропуск — одна буква; если не нашлось, то каждый знак пропуска — отдельная буква. */
     private fun findPattern(core: String): List<String> = searchGap(core, 16).second
+
+    /** Shared decision input for display/replacement: a weak token with matches
+     * is a real worksheet gap; one without matches is shown as separate words. */
+    private fun markedPatternCandidates(core:String):List<String> =
+        findPattern(core.replace(ACUTE,"").replace('‑','-'))
+
 
     /** Возвращает использованный шаблон (с '?' на месте пропусков) и найденные слова. */
     fun searchGap(core: String, max: Int): Pair<String, List<String>> {
@@ -150,48 +172,94 @@ object Analyzer {
         var label = w
         if (doStress && ' ' !in w) {
             val ps = Dict.stressPositions(w)
-            if (ps.isNotEmpty()) label = mark(w, ps[0])
+            if (ps.isNotEmpty()&&!ReferenceLookup.hasInvalidStressPosition(w,ps)) label = mark(w, ps[0])
         }
         Sug(w, label)
     }
 
-    fun run(text: String, doStress: Boolean, doSpell: Boolean, doSolve: Boolean = false): Analysis {
+    fun run(text: String, doStress: Boolean, doSpell: Boolean, doSolve: Boolean = false, explainWords: Boolean = false): Analysis {
         if (doSolve) {
             val r = Solver.run(text)
-            if (r != null) return Analysis(AnnotatedString(text), emptyList(), emptyList(), emptyList(), r.answer, r.details, r.brief)
+            if (r != null) return Analysis(AnnotatedString(text), emptyList(), emptyList(), emptyList(), r.answer, r.details, r.brief, wordSteps = if(explainWords)r.wordSteps else emptyList())
         }
         val errs = LinkedHashMap<String, List<Sug>>()
         val amb = LinkedHashMap<String, String>()
         val pats = LinkedHashMap<String, List<Sug>>()
+        val stressIssues = LinkedHashMap<String, String>()
+        val wordSteps=ArrayList<Solver.WordStep>()
         val b = AnnotatedString.Builder()
         var last = 0
 
         fun emitWord(w: String, start: Int) {
             var shown = w
             var style: SpanStyle? = null
-            val known = !doSpell || w.length < 2 || Dict.known(w)
+            val plain = w.replace(ACUTE, "")
+            val marked = plain != w
+            val dictionaryWord = plain.replace('‑','-')
+            val known = !doSpell || plain.length < 2 || Dict.known(dictionaryWord)
+            var ps:List<Int> = emptyList()
+            var suppliedMismatch = false
+            var invalidReference = false
             if (!known) {
-                val nameLike = w[0].isUpperCase() && !sentenceStart(text, start)
+                val nameLike = plain[0].isUpperCase() && !sentenceStart(text, start)
                 if (nameLike) {
                     style = YELLOW
                 } else {
                     style = RED
-                    errs.getOrPut(w) { toSugs(w, Dict.suggest(w), doStress) }
+                    errs.getOrPut(w) { toSugs(w, Dict.suggest(dictionaryWord), doStress) }
                 }
             } else if (doStress) {
-                val ps = Dict.stressPositions(w)
-                if (ps.isNotEmpty()) {
-                    shown = mark(w, ps[0])
+                ps = Dict.stressPositions(dictionaryWord)
+                invalidReference = ReferenceLookup.hasInvalidStressPosition(plain,ps)
+                if(invalidReference){
+                    // Do not infer the correct stress even if one of several positions is valid.
+                    // Preserve both unmarked and explicitly marked input exactly.
+                    style=YELLOW
+                } else if (ps.isNotEmpty()) {
+                    val expected = mark(plain, ps[0])
+                    // Ничего не исправляем молча: уже введённое ударение сохраняется в отображаемом тексте.
+                    if (!marked) shown = expected
                     if (ps.size > 1) {
-                        amb[w] = ps.joinToString(" / ") { mark(w, it) }
+                        amb[w] = ps.joinToString(" / ") { mark(plain, it) }
                         style = BLUE
+                    } else if(marked) {
+                        if (suppliedStress(w) != ps) {
+                            suppliedMismatch = true
+                            stressIssues[w] = expected
+                            style = YELLOW
+                        }
                     }
                 }
+            }
+            if(explainWords){
+                val notes=ArrayList<String>()
+                if(doSpell){
+                    notes += when {
+                        plain.length<2 -> "Короткая форма не проверялась на написание."
+                        known && Dict.exactKnown(dictionaryWord) -> "Точная форма есть в локальном словаре. Это не проверка уместности в контексте."
+                        known -> "Составная форма принята по используемым словарным правилам; сверьте написание целиком."
+                        else -> "Точная форма не найдена: это не обязательно ошибка (например, имя или редкое слово)."
+                    }
+                }else notes += "Написание не проверялось."
+                if(doStress){
+                    notes += when {
+                        !known -> "Ударение не определялось для неизвестной формы."
+                        invalidReference -> "Позиция в локальном словаре непригодна для проверки ударения. Исходный текст сохранён; сверьте по другому словарю."
+                        ps.size>1 -> "В локальном словаре несколько ударений: ${ps.joinToString(" / "){mark(plain,it)}}. Нужен контекст."
+                        suppliedMismatch -> "Введённое ударение не совпадает с единственным вариантом локального словаря: ${mark(plain,ps[0])}. Исходный текст сохранён."
+                        ps.size==1 && marked -> "Введённое ударение совпадает с локальным словарём: ${mark(plain,ps[0])}."
+                        ps.size==1 -> "Ударение по локальному словарю: ${mark(plain,ps[0])}."
+                        else -> "Нет данных об ударении."
+                    }
+                }else notes += "Ударение не проверялось."
+                val suggestions=errs[w].orEmpty().take(6).joinToString(" / "){it.label}
+                if(suggestions.isNotBlank()) notes += "Возможные формы: $suggestions."
+                wordSteps.add(Solver.WordStep(w, if(ps.size==1 && !invalidReference)mark(plain,ps[0]) else "",notes.joinToString(" ")))
             }
             if (style != null) b.withStyle(style) { append(shown) } else b.append(shown)
         }
 
-        for (t in tokenize(text)) {
+        for (t in tokenize(text, includeStress = true)) {
             b.append(text.substring(last, t.start))
             last = t.end
             val w = text.substring(t.start, t.end)
@@ -199,14 +267,19 @@ object Analyzer {
                 emitWord(w, t.start)
                 continue
             }
-            val found = findPattern(w)
+            val found = markedPatternCandidates(w)
             if (found.isNotEmpty() || t.kind == Kind.PATTERN) {
                 pats.getOrPut(w) { toSugs(w, found, doStress) }
+                if(explainWords){
+                    val outcome=found.take(6).joinToString(" / "){matchCase(w,it)}.ifEmpty{"Не определено"}
+                    val reason=(if(found.isEmpty()) "Локальная база не дала подходящих форм. Проверьте пропуск." else "Найдены формы по шаблону пропуска в локальной базе; правильный выбор зависит от контекста и правила.") + if(ACUTE in w) " При подборе по шаблону знак ударения не учитывался." else ""
+                    wordSteps.add(Solver.WordStep(w,outcome,reason,found.singleOrNull()?.let{matchCase(w,it)}))
+                }
                 b.withStyle(GREEN) { append(w) }
             } else {
                 // «слабый» шаблон без находок — обычный текст
                 var l2 = 0
-                for (m in WORD.findAll(w)) {
+                for (m in MARKED_WORD.findAll(w)) {
                     b.append(w.substring(l2, m.range.first))
                     emitWord(m.value, t.start + m.range.first)
                     l2 = m.range.last + 1
@@ -215,23 +288,29 @@ object Analyzer {
             }
         }
         b.append(text.substring(last))
-        return Analysis(b.toAnnotatedString(), errs.toList(), amb.toList(), pats.toList())
+        return Analysis(b.toAnnotatedString(), errs.toList(), amb.toList(), pats.toList(), wordSteps=wordSteps, stressIssues=stressIssues.toList())
     }
 
     /** Заменяет в тексте все вхождения слова (или шаблона) from на to; части других слов не затрагиваются. */
     fun replaceToken(text: String, from: String, to: String): String {
         val sb = StringBuilder()
         var last = 0
-        for (t in tokenize(text)) {
+        for (t in tokenize(text, includeStress = true)) {
             val w = text.substring(t.start, t.end)
             if (w == from) {
                 sb.append(text, last, t.start).append(to)
                 last = t.end
-            } else if (t.kind != Kind.WORD) {
-                for (m in WORD.findAll(w)) if (m.value == from) {
-                    val s = t.start + m.range.first
-                    sb.append(text, last, s).append(to)
-                    last = t.start + m.range.last + 1
+            } else if (t.kind == Kind.WEAK) {
+                // A strong gap is always one worksheet token. A weak gap with
+                // dictionary matches is also shown as one token. Only the same
+                // weak fallback displayed as ordinary words may be split here.
+                val matches=MARKED_WORD.findAll(w).filter{it.value==from}.toList()
+                if(matches.isNotEmpty()&&markedPatternCandidates(w).isEmpty()){
+                    for(m in matches){
+                        val s = t.start + m.range.first
+                        sb.append(text, last, s).append(to)
+                        last = t.start + m.range.last + 1
+                    }
                 }
             }
         }

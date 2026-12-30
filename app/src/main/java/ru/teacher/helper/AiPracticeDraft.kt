@@ -10,17 +10,35 @@ internal object AiPracticeDraft {
         return !AiEssay.looksLikeRequest(question) && has(q,"\\b(состав[а-я]*|придум[а-я]*|созда[а-я]*|сгенер[а-я]*|дай|подбери|сдела[а-я]*)\\b") &&
             has(q,"(задач|задани|упражнени|вариант|вопрос|тест|слов[ао]?\\b|пример[а-я]*\\b)")
     }
+    // Only clearly generic requests may fall back to a mixed exam bank. If the
+    // topic is unrecognized, never disguise arbitrary questions as a match.
+    private val genericWord=Regex("состав[а-я]*|придум[а-я]*|созда[а-я]*|сгенер[а-я]*|дай|подбери|сдела[а-я]*|мне|пожалуйста|[0-9]+|задач[а-я]*|задани[а-я]*|упражнени[а-я]*|вариант[а-я]*|вопрос[а-я]*|тест[а-я]*|егэ|огэ|тренировочн[а-я]*|пробн[а-я]*|учебн[а-я]*|полный|полное|полную|разн[а-я]*|тип[а-я]*|с|без|ответ[а-я]*|ключ[а-я]*|пояснени[а-я]*|решени[а-я]*|и|для|подготовк[а-я]*|по|русск[а-я]*|язык[а-я]*|коротк[а-я]*|кратк[а-я]*|объяснени[а-я]*|на|к|экзамен[а-я]*|один|одну|одно")
+    private fun genericRequest(q:String)=q.split(Regex("[^\\p{L}\\p{N}]+")).filter{it.isNotBlank()}.all{genericWord.matches(it)}
     fun build(question:String):Result?{
         if(!isCollectionRequest(question))return null
         val q=question.lowercase().replace('ё','е')
-        if(has(q,"\\b(?:[2-9]|[1-9]\\d)\\s+вариант"))return Result("Для нескольких вариантов воспользуйтесь конструктором учителя. Здесь можно составить один вариант за запрос.")
-        val asked=Regex("(\\d{1,3})\\s+(?:[а-я]+\\s+){0,2}?(?:задач|задани|вопрос|пример|упражнен|слов[ао]?(?![а-я]))").find(q)?.groupValues?.get(1)?.toIntOrNull()
-        val want=(asked?:5).coerceIn(1,120)
-        val exam=if("огэ" in q)ExamKind.OGE else ExamKind.EGE
-        val number=Regex("(?:№\\s*|номер\\s+|задани[еяйю]\\s+)(\\d{1,2})(?!\\d)").find(q)?.groupValues?.get(1)?.toIntOrNull()
+        val quantity="(?<![0-9,.])([+−-]?[0-9]+(?:[,.][0-9]+)?)"
+        val variants=Regex("$quantity\\s+вариант").find(q)?.groupValues?.get(1)
+        if(variants!=null&&variants.toLongOrNull()!=1L)return Result("Здесь можно составить один вариант за запрос. Для нескольких вариантов воспользуйтесь конструктором учителя.")
+        val count=Regex("$quantity\\s+(?:[а-я]+\\s+){0,2}?(?:задач|задани|вопрос|пример|упражнен|слов[ао]?(?![а-я]))").find(q)?.groupValues?.get(1)
+        val asked=count?.toLongOrNull()
+        if(count!=null&&(asked==null||asked<1L))return Result("Укажите положительное число заданий. За один запрос можно подобрать до 120.")
+        val want=(asked?:5L).coerceAtMost(120L).toInt()
+        val oge=has(q,"\\bогэ\\b")
+        val ege=has(q,"\\bегэ\\b")
+        if(oge&&ege)return Result("Выберите один экзамен: ОГЭ или ЕГЭ. Номера и форматы этих экзаменов различаются.")
+        val exam=if(oge)ExamKind.OGE else ExamKind.EGE
+        val numberMatches=Regex("(?:№\\s*|номер\\s+|задани[еяйю]\\s+)([+−-]?[0-9]+)").findAll(q).toList()
+        // Numbered lists must repeat their marker. A bare range/list following
+        // a marker is ambiguous; ask instead of silently choosing its first item.
+        if(numberMatches.any{Regex("^\\s*(?:[,;.–—-]|и)\\s*[0-9]").containsMatchIn(q.substring(it.range.last+1))})
+            return Result("Укажите каждый номер отдельно, например №4 и №5.")
+        val requestedNumbers=numberMatches.map{it.groupValues[1].toIntOrNull()}
+        val availableNumbers=ExamBank.topics(exam).map{it.number}.toSet()
+        if(requestedNumbers.any{it==null||it !in availableNumbers})return Result("Укажите номер задания тестовой части ${exam.label}. Для письменных заданий есть отдельный раздел.")
         val themeIds=mutableListOf<String>()
         val nums=mutableListOf<Int>()
-        if(number!=null)nums+=number else{
+        if(requestedNumbers.isNotEmpty())nums+=requestedNumbers.filterNotNull() else{
             val afterC=has(q,"после\\s+ц\\b|\\bц\\s*[-–—:/]\\s*[иы]|и[ /]+ы[ /]+после ц")
             if(afterC)themeIds+="c-y-i"
             if(has(q,"пре\\s*[/–—-]\\s*при|пре\\s+и\\s+при|пре\\s+или\\s+при"))themeIds+="pre-pri"
@@ -61,7 +79,7 @@ internal object AiPracticeDraft {
             selection=out
             val topics=StudyCorpus.topics("")
             names=themeIds.distinct().mapNotNull{key->topics.firstOrNull{it.id==key}?.title}+nums.distinct().mapNotNull{n->ExamBank.topics(exam).firstOrNull{it.number==n}?.title}
-        }else if(has(q,"огэ|егэ")&&has(q,"вариант|тест|задани")){
+        }else if((oge||ege)&&has(q,"вариант|тест|задани|задач|упражнени|вопрос")&&genericRequest(q)){
             selection=if(asked==null)ExamBank.practice(exam,null,1,emptySet())else ExamBank.questions.filter{it.exam==exam}.distinctBy{it.display()}.shuffled().take(want)
             names=listOf("Разные типы ${exam.label}")
         }else return null
@@ -70,7 +88,7 @@ internal object AiPracticeDraft {
         val (paper,key)=ExamBank.worksheet(exam,selection,title,includeNotes=true)
         return Result(buildString{
             appendLine("Подобрано ${selection.size} заданий из базы приложения.")
-            if(asked!=null&&selection.size<asked)appendLine("Показано ${selection.size} из запрошенных $asked. Повторы не добавлялись.")
+            if(asked!=null&&selection.size.toLong()<asked)appendLine("Показано ${selection.size} из запрошенных $asked. Повторы не добавлялись.")
             appendLine("Темы: $title.")
             append("\n").append(paper)
             if(!has(q,"без (ключ|ответ)"))append("\n\n").append(key)
