@@ -37,6 +37,13 @@ private fun legacySkew(w: Int, h: Int, px: ByteArray): Float {
 }
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "outline") {
+        val w = args[1].toInt(); val h = args[2].toInt()
+        val q = OcrPageOutline.detect(w,h,File(args[3]).readBytes())
+        if(q == null) print("none") else print("${q.width} ${q.height} "+q.corners.joinToString(" "){"${it.x} ${it.y}"})
+        return
+    }
+
     if (args.firstOrNull() == "skew") {
         val w = args[1].toInt(); val h = args[2].toInt()
         val px = File(args[3]).readBytes()
@@ -82,6 +89,25 @@ fun main(args: Array<String>) {
     }
 
     fun r(t: String, c: Int, block: Boolean = false) = OcrRead(t, c, block)
+    val original = r("Задание № 10. Укажите все варианты.", 70)
+    val improved = r("Задание № 10. Укажите все варианты. Подберите слово.", 96)
+    check(OcrPageOutline.optional<String?>(null) { throw IllegalArgumentException("outline failure") } == null)
+    check(OcrPageOutline.preferRetry(original) { null } == original)
+    check(OcrPageOutline.preferRetry(original) { throw IllegalArgumentException("matrix failure") } == original)
+    check(OcrPageOutline.preferRetry(original) { throw IllegalStateException("OCR retry failure") } == original)
+    check(OcrPageOutline.preferRetry(original) { improved } == improved)
+    check(OcrPageOutline.preferRetry(original) { r("Неверная строка", 40) } == original)
+    val confident=original.copy(confidence=95)
+    check(OcrPageOutline.preferRetry(confident) { error("unnecessary retry") } == confident)
+    var cancelled=false
+    try { OcrPageOutline.preferRetry(original) { throw java.util.concurrent.CancellationException("cancel") } }
+    catch (_: java.util.concurrent.CancellationException) { cancelled=true }
+    check(cancelled)
+    var fatal=false
+    try { OcrPageOutline.preferRetry(original) { throw OutOfMemoryError("synthetic fatal error") } }
+    catch (_: OutOfMemoryError) { fatal=true }
+    check(fatal)
+    println("OCR OPTIONAL PERSPECTIVE FALLBACK PASS: null/runtime exception preserves original, cancellation/fatal propagate, improved real read selected")
     val a = r("Задание № 10\nУкажите ответ.", 94)
     val same = r("Задание № 10 Укажите ответ.", 99, true)
     check(OcrSelection.prefer(a, same) == a)
