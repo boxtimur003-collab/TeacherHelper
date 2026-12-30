@@ -1,0 +1,74 @@
+name: TeacherHelper offline OCR real Android UI QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-ocr-ui-dec30]
+    paths:
+      - '.github/workflows/teacher-ocr-device-qa.yml'
+      - 'tests/ocr-device/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: teacher-ocr-device-qa
+  cancel-in-progress: false
+jobs:
+  android-ocr-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-ocr-ui-dec30'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only source overlay and previous APK provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = de777d015c748fbae714df04a7908fe05ab3c7cc
+          test "$(git rev-parse HEAD^1^{tree})" = fb2324218334a2fefb6a12648dcb7f2aab75c7ac
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/ocr-paths
+          printf '%s\n' '.github/workflows/teacher-ocr-device-qa.yml' 'tests/ocr-device/fixtures/teacher-ocr-mirror.jpg' 'tests/ocr-device/fixtures/teacher-ocr-upright.jpg' 'tests/ocr-device/run.py' | sort > /tmp/ocr-allowed
+          cmp /tmp/ocr-paths /tmp/ocr-allowed
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/commits/ace0f54c16181b6b62453d6afa4fd44efbf859af" --jq .tree.sha)" = fb2324218334a2fefb6a12648dcb7f2aab75c7ac
+          gh api "repos/$repo/actions/artifacts/18249515978" > /tmp/ocr-artifact.json
+          jq -e '.id==18249515978 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:4fb3195f73f29bafc7ed0b32f4dbef3821a3a54bb34bc2e14f83f527aab4fc6c" and .workflow_run.id==52769821585 and .workflow_run.head_sha=="ace0f54c16181b6b62453d6afa4fd44efbf859af"' /tmp/ocr-artifact.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18249515978/zip" > /tmp/teacher-ocr-qa.zip
+          echo '4fb3195f73f29bafc7ed0b32f4dbef3821a3a54bb34bc2e14f83f527aab4fc6c  /tmp/teacher-ocr-qa.zip' | sha256sum --check
+          python3 - <<'PY'
+          import zipfile,pathlib
+          p=pathlib.Path('ocr-input');p.mkdir()
+          with zipfile.ZipFile('/tmp/teacher-ocr-qa.zip') as z:
+              assert z.testzip() is None
+              assert z.namelist()==['TeacherHelper.apk'],z.namelist()
+              (p/'TeacherHelper.apk').write_bytes(z.read('TeacherHelper.apk'))
+          PY
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Check QA APK signature and identity
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose ocr-input/TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging ocr-input/TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+      - name: Start clean Android emulator and exercise two imports offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherocrqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherocrqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > ocr-emulator.log 2>&1 &
+          timeout 1100 python3 tests/ocr-device/run.py ocr-input/TeacherHelper.apk
+      - name: Save synthetic OCR UI proof (including failure evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-OCR-device-proof
+          path: |
+            ocr-device-proof/
+            ocr-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
