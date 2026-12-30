@@ -90,12 +90,12 @@ object Ocr {
         // The original reading always wins unless a complete, independently
         // measured sheet provides a clearly better actual OCR alternative.
         val best = if (ordinary.confidence < OcrSelection.GOOD_CONFIDENCE && page != null) {
-            onStatus("Уточняю перспективу листа…")
-            val corrected = rectify(page)
-            if (corrected != null) {
+            OcrPageOutline.preferRetry(ordinary) {
+                onStatus("Уточняю перспективу листа…")
+                val corrected = rectify(page) ?: return@preferRetry null
                 val retry = try { prepare(corrected) } finally { corrected.recycle() }
-                OcrSelection.prefer(ordinary, recognizePrepared(t, retry, onStatus))
-            } else ordinary
+                recognizePrepared(t, retry, onStatus)
+            }
         } else ordinary
         OcrFix.clean(best.text)
     }
@@ -176,16 +176,20 @@ object Ocr {
 
         fun toBitmap(): Bitmap {
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val row = IntArray(w)
-            for (y in 0 until h) {
-                val o = y * w
-                for (x in 0 until w) {
-                    val v = px[o + x].toInt() and 255
-                    row[x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            var success = false
+            try {
+                val row = IntArray(w)
+                for (y in 0 until h) {
+                    val o = y * w
+                    for (x in 0 until w) {
+                        val v = px[o + x].toInt() and 255
+                        row[x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                    }
+                    bmp.setPixels(row, 0, w, 0, y, w, 1)
                 }
-                bmp.setPixels(row, 0, w, 0, y, w, 1)
-            }
-            return bmp
+                success = true
+                return bmp
+            } finally { if (!success) bmp.recycle() }
         }
     }
 
@@ -221,9 +225,10 @@ object Ocr {
         val scaled = if (abs(scale - 1f) > 0.02f) {
             Bitmap.createScaledBitmap(src, max(1, (src.width * scale).roundToInt()), max(1, (src.height * scale).roundToInt()), true)
         } else src
-        var g = fromBitmap(scaled)
-        if (scaled !== src) scaled.recycle()
-        val outline = if (detectOutline) OcrPageOutline.detect(g.w, g.h, g.px)?.let { Page(g, it) } else null
+        var g = try { fromBitmap(scaled) } finally { if (scaled !== src) scaled.recycle() }
+        val outline = if (detectOutline) OcrPageOutline.optional<Page?>(null) {
+            OcrPageOutline.detect(g.w, g.h, g.px)?.let { Page(g, it) }
+        } else null
         val unevenLighting = OcrSelection.hasUnevenLighting(g.w, g.h) { x, y -> g.at(y * g.w + x) }
         g = stretch(g)
         val binary = binarize(g)
@@ -240,12 +245,16 @@ object Ocr {
         val m = Matrix()
         if (!m.setPolyToPoly(points, 0, floatArrayOf(0f,0f,w,0f,w,h,0f,h), 0, 4)) return null
         val src = page.raw.toBitmap()
-        val out = Bitmap.createBitmap(q.width, q.height, Bitmap.Config.ARGB_8888)
         try {
-            out.eraseColor(Color.WHITE)
-            Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+            val out = Bitmap.createBitmap(q.width, q.height, Bitmap.Config.ARGB_8888)
+            var success = false
+            try {
+                out.eraseColor(Color.WHITE)
+                Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                success = true
+                return out
+            } finally { if (!success) out.recycle() }
         } finally { src.recycle() }
-        return out
     }
 
     /** Растягивает яркость между 1% и 99% и переворачивает светлый текст на тёмном. */
@@ -290,13 +299,14 @@ object Ocr {
     /** Поворот вокруг центра на белом фоне, размер не меняется. */
     private fun rotate(g: Gray, deg: Float): Gray {
         val src = g.toBitmap()
-        val dst = Bitmap.createBitmap(g.w, g.h, Bitmap.Config.ARGB_8888)
-        dst.eraseColor(Color.WHITE)
-        val m = Matrix().apply { postRotate(deg, g.w / 2f, g.h / 2f) }
-        Canvas(dst).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
-        src.recycle()
-        val res = fromBitmap(dst)
-        dst.recycle()
-        return res
+        try {
+            val dst = Bitmap.createBitmap(g.w, g.h, Bitmap.Config.ARGB_8888)
+            try {
+                dst.eraseColor(Color.WHITE)
+                val m = Matrix().apply { postRotate(deg, g.w / 2f, g.h / 2f) }
+                Canvas(dst).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                return fromBitmap(dst)
+            } finally { dst.recycle() }
+        } finally { src.recycle() }
     }
 }

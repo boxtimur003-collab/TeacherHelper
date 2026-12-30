@@ -12,6 +12,20 @@ internal object OcrPageOutline {
     data class Quad(val corners: List<Point>, val width: Int, val height: Int)
     private data class Line(val a: Double,val b: Double) { fun at(t: Double)=a*t+b }
 
+    /** Optional geometry must never erase an ordinary reading; fatal errors remain fatal. */
+    fun <T> optional(fallback: T, action: () -> T): T = try {
+        action()
+    } catch (cancelled: java.util.concurrent.CancellationException) {
+        throw cancelled
+    } catch (_: RuntimeException) {
+        fallback
+    }
+
+    fun preferRetry(ordinary: OcrRead, read: () -> OcrRead?): OcrRead {
+        if (ordinary.confidence >= OcrSelection.GOOD_CONFIDENCE) return ordinary
+        return optional(ordinary) { read()?.let { OcrSelection.prefer(ordinary, it) } ?: ordinary }
+    }
+
     fun detect(w:Int,h:Int,px:ByteArray):Quad? {
         if(w<300||h<200||w.toLong()*h!=px.size.toLong())return null
         // Downsample only for geometry; final mapping uses the original grayscale.
