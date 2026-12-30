@@ -20,6 +20,18 @@ fun main(args:Array<String>){
     check(ExamTheory.search(ExamKind.EGE,"№9 росток").single().detail.cautions.any{"Росток" in it})
     check(ExamTheory.search(ExamKind.EGE,"№10 взимать").single().detail.cautions.any{"взимать" in it})
     check(ExamTheory.search(ExamKind.EGE,"№15 стеклянный").single().topic.number==15)
+    // Derived nouns normally retain N/NN of the source; specific derivational patterns do not.
+    val nn=ExamTheory.search(ExamKind.EGE,"№15 сгущёнка")
+    check(nn.size==1){"Missing derived noun Н/НН caution in EGE 15: $nn"}
+    check(nn.single().detail.rules.any{listOf("существительные","воспитанность","путаница").all(it::contains)})
+    check(nn.single().detail.cautions.any{listOf("сгущёнка","посланец","совершенство","одна Н").all(it::contains)})
+    check(nn.single().detail.examples.any{listOf("воспитанный","воспитанность","сгущённое","сгущёнка").all(it::contains)})
+    for(number in listOf(6,7)){
+        for(word in listOf("сгущёнка","посланец","воспитанность","путаница")){
+            check(ExamTheory.search(ExamKind.OGE,"№$number $word").single().related.single{it.id==15}.detail==nn.single().detail)
+        }
+    }
+    println("THEORY DERIVED N/NN PASS: ordinary noun retention, derivational exceptions, original contrast, EGE15 and OGE6/7 search")
     // Distinguish the non-prefix Ъ cases and the loanword Ь before о.
     val signs=ExamTheory.search(ExamKind.EGE,"№10 изъян")
     check(signs.size==1){"Missing traditional Ъ spelling in EGE 10: $signs"}
