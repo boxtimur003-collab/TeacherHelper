@@ -87,7 +87,8 @@ class DraftImportHost {
 }
 '''
 with tempfile.TemporaryDirectory() as d:
-    host=pathlib.Path(d)/'DraftImportHost.java'
+    host=pathlib.Path(d)/'ru/teacher/helper/DraftImportHost.java'
+    host.parent.mkdir(parents=True)
     host.write_text(source[:at]+tests+source[at:],encoding='utf-8')
     subprocess.run(['java',str(host)],check=True)
 print("PASS Kotlin integration source contracts: no mutation on rejection, OCR/PDF/cancellation routes unchanged")
