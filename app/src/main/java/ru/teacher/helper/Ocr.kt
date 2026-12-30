@@ -12,13 +12,10 @@ import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
  * Распознавание текста на фото и в PDF прямо в телефоне (Tesseract, русский, модель tessdata_best).
@@ -254,40 +251,8 @@ object Ocr {
         return Gray(w, h, out)
     }
 
-    /** Угол наклона строк (градусы, по часовой) по профилю проекций тёмных точек; ищем от −6° до +6°. */
-    private fun skewAngle(bin: Gray): Float {
-        val step = max(1, bin.w / 700)
-        val sw = bin.w / step
-        val sh = bin.h / step
-        val xs = ArrayList<Int>()
-        val ys = ArrayList<Int>()
-        for (y in 0 until sh) {
-            for (x in 0 until sw) {
-                if (bin.at(y * step * bin.w + x * step) == 0) { xs.add(x); ys.add(y) }
-            }
-        }
-        if (xs.size < 500) return 0f
-        val xa = xs.toIntArray()
-        val ya = ys.toIntArray()
-        var bestAngle = 0f
-        var bestScore = -1.0
-        val hist = IntArray(sh + 2 * sw + 4)
-        var a = -6.0f
-        while (a <= 6.0f) {
-            val rad = a * PI.toFloat() / 180f
-            val c = cos(rad)
-            val s = sin(rad)
-            java.util.Arrays.fill(hist, 0)
-            for (i in xa.indices) {
-                hist[(ya[i] * c - xa[i] * s).roundToInt() + sw]++
-            }
-            var score = 0.0
-            for (v in hist) score += v.toDouble() * v
-            if (score > bestScore) { bestScore = score; bestAngle = a }
-            a += 0.5f
-        }
-        return bestAngle
-    }
+    /** Conservative correction of measured text-line tilt. */
+    private fun skewAngle(bin: Gray): Float = OcrSkew.angle(bin.w, bin.h, bin.px)
 
     /** Поворот вокруг центра на белом фоне, размер не меняется. */
     private fun rotate(g: Gray, deg: Float): Gray {

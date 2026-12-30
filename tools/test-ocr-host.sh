@@ -7,7 +7,7 @@ compiler="${KOTLINC:-kotlinc}"
 src=app/src/main/java/ru/teacher/helper
 args=()
 if [[ -n "${KOTLIN_HOST_CLASSPATH:-}" ]]; then args+=(-no-stdlib -no-reflect -classpath "$KOTLIN_HOST_CLASSPATH"); fi
-"$compiler" "${args[@]}" "$src/OcrSelection.kt" "$src/OcrFix.kt" tests/reference/OcrSelectionHost.kt -d "$work/ocr.jar"
+"$compiler" "${args[@]}" "$src/OcrSelection.kt" "$src/OcrSkew.kt" "$src/OcrFix.kt" tests/reference/OcrSelectionHost.kt -d "$work/ocr.jar"
 cp="${KOTLIN_HOST_CLASSPATH:+$KOTLIN_HOST_CLASSPATH:}$work/ocr.jar"
 if [[ -z "${KOTLIN_HOST_CLASSPATH:-}" ]]; then
   command -v kotlin >/dev/null
@@ -19,3 +19,5 @@ fi
 python3 tools/test-ocr-model.py --work "$work" --model app/src/main/assets/tessdata -- "${runner[@]}"
 
 python3 tools/test-ocr-lighting.py --work "$work" --model app/src/main/assets/tessdata -- "${runner[@]}"
+
+python3 tools/test-ocr-skew.py --work "$work" --model app/src/main/assets/tessdata -- "${runner[@]}"
