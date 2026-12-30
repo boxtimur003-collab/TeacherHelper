@@ -37,6 +37,13 @@ private fun legacySkew(w: Int, h: Int, px: ByteArray): Float {
 }
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "outline") {
+        val w = args[1].toInt(); val h = args[2].toInt()
+        val q = OcrPageOutline.detect(w,h,File(args[3]).readBytes())
+        if(q == null) print("none") else print("${q.width} ${q.height} "+q.corners.joinToString(" "){"${it.x} ${it.y}"})
+        return
+    }
+
     if (args.firstOrNull() == "skew") {
         val w = args[1].toInt(); val h = args[2].toInt()
         val px = File(args[3]).readBytes()

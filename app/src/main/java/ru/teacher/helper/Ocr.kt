@@ -83,14 +83,28 @@ object Ocr {
     fun run(ctx: Context, uri: Uri, onStatus: (String) -> Unit = {}): String = withTess(ctx) { t ->
         onStatus("Улучшаю изображение…")
         val src = load(ctx, uri)
-        val prepared = try { prepare(src) } finally { src.recycle() }
-        val g = prepared.gray
+        val prepared = try { prepare(src, detectOutline = true) } finally { src.recycle() }
         onStatus("Распознаю текст…")
-        val a = g.toBitmap()
-        try {
-            val best = recognize(t, a, onStatus, prepared.unevenLighting) { (prepared.binary ?: binarize(g)).toBitmap() }
-            OcrFix.clean(best.text)
-        } finally { a.recycle() }
+        val ordinary = recognizePrepared(t, prepared, onStatus)
+        val page = prepared.outline
+        // The original reading always wins unless a complete, independently
+        // measured sheet provides a clearly better actual OCR alternative.
+        val best = if (ordinary.confidence < OcrSelection.GOOD_CONFIDENCE && page != null) {
+            onStatus("Уточняю перспективу листа…")
+            val corrected = rectify(page)
+            if (corrected != null) {
+                val retry = try { prepare(corrected) } finally { corrected.recycle() }
+                OcrSelection.prefer(ordinary, recognizePrepared(t, retry, onStatus))
+            } else ordinary
+        } else ordinary
+        OcrFix.clean(best.text)
+    }
+
+    private fun recognizePrepared(t: TessBaseAPI, p: Prepared, onStatus: (String) -> Unit): OcrRead {
+        val b = p.gray.toBitmap()
+        return try {
+            recognize(t, b, onStatus, p.unevenLighting) { (p.binary ?: binarize(p.gray)).toBitmap() }
+        } finally { b.recycle() }
     }
 
     /** PDF: страницы рисуются в картинки и распознаются (первые 5 страниц). После каждой страницы вызывается onPart с текстом на данный момент. */
@@ -191,8 +205,9 @@ object Ocr {
     }
 
     /** Масштаб, оттенки серого, растяжение контраста, переворот тёмного фона, исправление наклона. */
-    private class Prepared(val gray: Gray, val binary: Gray?, val unevenLighting: Boolean)
-    private fun prepare(src: Bitmap): Prepared {
+    private class Page(val raw: Gray, val quad: OcrPageOutline.Quad)
+    private class Prepared(val gray: Gray, val binary: Gray?, val unevenLighting: Boolean, val outline: Page?)
+    private fun prepare(src: Bitmap, detectOutline: Boolean = false): Prepared {
         // буквы должны быть достаточно крупными: мелкие фото увеличиваем, огромные уменьшаем
         val longSide = max(src.width, src.height)
         var scale = when {
@@ -208,11 +223,29 @@ object Ocr {
         } else src
         var g = fromBitmap(scaled)
         if (scaled !== src) scaled.recycle()
+        val outline = if (detectOutline) OcrPageOutline.detect(g.w, g.h, g.px)?.let { Page(g, it) } else null
         val unevenLighting = OcrSelection.hasUnevenLighting(g.w, g.h) { x, y -> g.at(y * g.w + x) }
         g = stretch(g)
         val binary = binarize(g)
         val angle = skewAngle(binary)
-        return if (abs(angle) >= 0.4f) Prepared(rotate(g, -angle), null, unevenLighting) else Prepared(g, binary, unevenLighting)
+        return if (abs(angle) >= 0.4f) Prepared(rotate(g, -angle), null, unevenLighting, outline) else Prepared(g, binary, unevenLighting, outline)
+    }
+
+    /** One bounded perspective mapping, using the measured expanded page corners. */
+    private fun rectify(page: Page): Bitmap? {
+        val q = page.quad
+        if (q.width <= 0 || q.height <= 0 || q.width.toLong() * q.height > 8_000_000L) return null
+        val points = q.corners.flatMap { listOf(it.x.toFloat(), it.y.toFloat()) }.toFloatArray()
+        val w = q.width.toFloat(); val h = q.height.toFloat()
+        val m = Matrix()
+        if (!m.setPolyToPoly(points, 0, floatArrayOf(0f,0f,w,0f,w,h,0f,h), 0, 4)) return null
+        val src = page.raw.toBitmap()
+        val out = Bitmap.createBitmap(q.width, q.height, Bitmap.Config.ARGB_8888)
+        try {
+            out.eraseColor(Color.WHITE)
+            Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+        } finally { src.recycle() }
+        return out
     }
 
     /** Растягивает яркость между 1% и 99% и переворачивает светлый текст на тёмном. */
