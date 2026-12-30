@@ -1,0 +1,73 @@
+name: TeacherHelper offline tilted-photo Android UI QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-skew-ui-dec30]
+    paths:
+      - '.github/workflows/teacher-skew-device-qa.yml'
+      - 'tests/skew-device/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: teacher-skew-device-qa
+  cancel-in-progress: false
+jobs:
+  android-skew-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-skew-ui-dec30'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only source overlay and previous APK provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 2b39ca7f93e0f45a7f0d5133722e19b5a52dae39
+          test "$(git rev-parse HEAD^1^{tree})" = 1a934a04cccff33fedac042a8ca710d93ce78982
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/skew-paths
+          printf '%s\n' '.github/workflows/teacher-skew-device-qa.yml' 'tests/skew-device/fixtures/teacher-skew-upright.jpg' 'tests/skew-device/fixtures/teacher-skew-plus12.jpg' 'tests/skew-device/fixtures/teacher-skew-minus15.jpg' 'tests/skew-device/fixtures/teacher-skew-mirror12.jpg' 'tests/skew-device/run.py' | sort > /tmp/skew-allowed
+          cmp /tmp/skew-paths /tmp/skew-allowed
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/artifacts/18258766377" > /tmp/skew-artifact.json
+          jq -e '.id==18258766377 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:3a9eb1341ed459ea78700a43a4318dc61ecad5085db8854e2ceb05393987e3cc" and .workflow_run.id==52791773082 and .workflow_run.head_sha=="2b39ca7f93e0f45a7f0d5133722e19b5a52dae39"' /tmp/skew-artifact.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18258766377/zip" > /tmp/teacher-skew-qa.zip
+          echo '3a9eb1341ed459ea78700a43a4318dc61ecad5085db8854e2ceb05393987e3cc  /tmp/teacher-skew-qa.zip' | sha256sum --check
+          python3 - <<'PY'
+          import zipfile,pathlib
+          p=pathlib.Path('skew-input');p.mkdir()
+          with zipfile.ZipFile('/tmp/teacher-skew-qa.zip') as z:
+              assert z.testzip() is None
+              assert z.namelist()==['TeacherHelper.apk'],z.namelist()
+              (p/'TeacherHelper.apk').write_bytes(z.read('TeacherHelper.apk'))
+          PY
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Check QA APK signature and identity
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose skew-input/TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging skew-input/TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+      - name: Start clean Android emulator and exercise four imports offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherskewqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherskewqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > skew-emulator.log 2>&1 &
+          timeout 1100 python3 tests/skew-device/run.py skew-input/TeacherHelper.apk
+      - name: Save synthetic OCR UI proof (including failure evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-skew-device-proof
+          path: |
+            skew-device-proof/
+            skew-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
