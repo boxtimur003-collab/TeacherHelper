@@ -73,6 +73,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
     var report by remember { mutableStateOf<MultiReport?>(null) }
     var notify by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
+    var importLimitNotice by remember { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
 
     fun openWord(input:String?=null) {
@@ -89,10 +90,20 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
         notify = if (value.length > DRAFT_LIMIT) "Оставлено $DRAFT_LIMIT символов. Большое задание лучше проверять частями." else ""
     }
 
-    fun appendDraft(value: String) {
-        if (value.isBlank()) return
-        val old = field.text
-        replaceDraft(if (old.isBlank()) value.trim() else old.trimEnd() + "\n\n" + value.trim())
+    fun showImportLimit(message: String) {
+        notify = message
+        importLimitNotice = message
+    }
+
+    fun appendDraft(value: String): Boolean {
+        if (value.isBlank()) return false
+        val next = DraftImport.append(field.text, value, DRAFT_LIMIT)
+        if (next == null) {
+            showImportLimit("Текст не добавлен: вместе с черновиком он превышает $DRAFT_LIMIT символов. Скопируйте текущий черновик или разделите файл на части и попробуйте снова.")
+            return false
+        }
+        replaceDraft(next)
+        return true
     }
 
     fun insertAtSelection(value: String) {
@@ -160,26 +171,22 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
             notify = ""
             status = "Читаю файл…"
             try {
-                val got = withContext(Dispatchers.IO) {
+                val got: String? = withContext(Dispatchers.IO) {
                     val type = context.contentResolver.getType(uri).orEmpty()
                     when {
-                        type.startsWith("text/") -> context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                            val out = CharArray(DRAFT_LIMIT + 1)
-                            var n = 0
-                            while (n < out.size) {
-                                val count = reader.read(out, n, out.size - n)
-                                if (count < 0) break
-                                n += count
+                        type.startsWith("text/") -> {
+                            val stream = context.contentResolver.openInputStream(uri)
+                            if (stream == null) "" else stream.bufferedReader().use { reader ->
+                                DraftImport.readBounded(reader, DRAFT_LIMIT)
                             }
-                            String(out, 0, n)
-                        }.orEmpty()
+                        }
                         type == "application/pdf" -> Ocr.runPdf(context, uri, { status = it })
                         else -> Ocr.run(context, uri) { status = it }
                     }
                 }
-                if (got.isBlank()) notify = "Текст не найден. Попробуйте снять задание ровнее или выбрать другое фото."
-                else {
-                    appendDraft(got)
+                if (got == null) showImportLimit("Файл не добавлен: в нём больше $DRAFT_LIMIT символов. Разделите файл на части и попробуйте снова. Черновик сохранён.")
+                else if (got.isBlank()) notify = "Текст не найден. Попробуйте снять задание ровнее или выбрать другое фото."
+                else if (appendDraft(got)) {
                     if (notify.isEmpty()) notify = "Текст добавлен. Проверьте, как распознаны буквы и знаки, перед запуском."
                     referencePage = false
                     historyPage = false
@@ -220,6 +227,15 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
         }
     }
 
+    importLimitNotice?.let { message ->
+        AlertDialog(
+            onDismissRequest = { importLimitNotice = null },
+            title = { Text("Текст не добавлен") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { importLimitNotice = null }) { Text("Понятно") } },
+        )
+    }
+
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -255,10 +271,11 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
             WordAnalysisPage(wordQuery,{wordQuery=it},ready,Modifier.weight(1f))
         } else if (historyPage) {
             LegacyArchivePage(Modifier.weight(1f)) { text ->
-                appendDraft(text)
-                historyPage = false
-                referencePage = false
-                wordPage = false
+                if (appendDraft(text)) {
+                    historyPage = false
+                    referencePage = false
+                    wordPage = false
+                }
             }
         } else if (referencePage) {
             ReferencePage(refSection, query, { refSection = it }, { query = it }, Modifier.weight(1f),ready)

@@ -26,8 +26,9 @@ for label, callback, enabled in [('К тексту', 'onJump', '!busy'), ('Ко�
 assert 'minLines = 4, maxLines = 12' in screen
 assert 'if (next.text.length <= DRAFT_LIMIT)' in screen
 assert 'insertAtSelection(it)' in screen and 'insertAtSelection("..")' in screen
-assert 'if (value.isBlank()) return' in screen
-assert 'old.trimEnd() + "\\n\\n" + value.trim()' in screen
-assert 'replaceDraft(if (old.isBlank()) value.trim()' in screen
+assert 'if (value.isBlank()) return false' in screen
+assert 'val next = DraftImport.append(field.text, value, DRAFT_LIMIT)' in screen
+assert 'if (next == null)' in screen
+assert 'replaceDraft(next)' in screen
 assert 'return' not in bar
 print("PASS: fixed toolbar, exact copy source, explicit clear, scroll indices, draft guards")
