@@ -1,0 +1,78 @@
+name: TeacherHelper offline import boundary Android QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-import-boundary-ui-dec30]
+    paths:
+      - '.github/workflows/teacher-import-device-qa.yml'
+      - 'tests/import-device/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: teacher-import-device-qa
+  cancel-in-progress: false
+jobs:
+  android-import-boundary-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-import-boundary-ui-dec30'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only source overlay and previous APK provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 564d9c0c1cc3f3df0d45a45c77999a9a30f83bd7
+          test "$(git rev-parse HEAD^1^{tree})" = 29242dec44a17786fc95d1060fff88d8238aec22
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/import-paths
+          printf '%s\n' '.github/workflows/teacher-import-device-qa.yml' 'tests/import-device/run.py' 'tests/import-device/fixtures/teacher-import-photo.jpg' 'tests/import-device/fixtures/teacher-import-two-pages.pdf' | sort > /tmp/import-allowed
+          cmp /tmp/import-paths /tmp/import-allowed
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/artifacts/18267438753" > /tmp/import-artifact.json
+          jq -e '.id==18267438753 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:28fa22e1396ac8e09f4eced380079c8a2cffdb8f6a897e5f7abdb4a6dcabcca2" and .workflow_run.id==52816482684 and .workflow_run.head_sha=="564d9c0c1cc3f3df0d45a45c77999a9a30f83bd7"' /tmp/import-artifact.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18267438753/zip" > /tmp/teacher-import-qa.zip
+          echo '28fa22e1396ac8e09f4eced380079c8a2cffdb8f6a897e5f7abdb4a6dcabcca2  /tmp/teacher-import-qa.zip' | sha256sum --check
+          python3 - <<'PY'
+          import zipfile,pathlib
+          with zipfile.ZipFile('/tmp/teacher-import-qa.zip') as z:
+              assert z.testzip() is None
+              assert z.namelist()==['TeacherHelper.apk'],z.namelist()
+              pathlib.Path('TeacherHelper.apk').write_bytes(z.read('TeacherHelper.apk'))
+          PY
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Check QA APK signature and identity
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+      - name: Start clean Android emulator and verify import boundaries offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherimportqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherimportqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > import-emulator.log 2>&1 &
+          python3 tests/ui/test-draft-actions.py
+          python3 tests/draft-import-host/run.py
+          timeout 1500 python3 tests/import-device/run.py TeacherHelper.apk
+          adb uninstall ru.teacher.helper.qa
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          timeout 1000 bash tools/qa-release.sh
+      - name: Save import and standard UI evidence (including failure evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-import-device-proof
+          path: |
+            import-device-proof/
+            ui-smoke/
+            import-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
