@@ -55,6 +55,7 @@ internal object TeacherAccount {
     fun cloudReady(): Boolean = readiness.cloudReady()
     fun auth(): FirebaseAuth? = readiness.auth()
     fun accountIssue(authAvailable: Boolean): Issue? = readiness.accountIssue(authAvailable)
+    fun accountUiState() = readiness.uiState()
     private class LoginFailure(val issue: Issue): Exception()
     private fun credentialIssue(e: Exception): Issue = when(e) {
         is NoCredentialException -> Issue.NO_CREDENTIAL
@@ -63,9 +64,8 @@ internal object TeacherAccount {
         is GetCredentialInterruptedException -> Issue.INTERRUPTED
         else -> Issue.GOOGLE_OTHER
     }
-    suspend fun signIn(context: Context) {
+    suspend fun signIn(context: Context, auth: FirebaseAuth) {
         if(!BuildConfig.AUTH_ENABLED) throw LoginFailure(Issue.RELEASE_REQUIRED)
-        val auth = auth() ?: throw LoginFailure(Issue.AUTH_UNAVAILABLE)
         val result = try {
             val manager = CredentialManager.create(context)
             val option = GetSignInWithGoogleOption.Builder(context.getString(R.string.default_web_client_id)).build()
@@ -91,8 +91,8 @@ internal object TeacherAccount {
             throw LoginFailure(Issue.UNVERIFIED)
         }
     }
-    suspend fun signOut(context: Context) {
-        auth()?.signOut()
+    suspend fun signOut(context: Context, auth: FirebaseAuth) {
+        auth.signOut()
         runCatching { CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest()) }
     }
     fun message(e: Throwable): String = when(e) {
@@ -103,9 +103,8 @@ internal object TeacherAccount {
 }
 
 @Composable
-private fun accountUser(): FirebaseUser? {
-    val auth = remember { TeacherAccount.auth() }
-    var user by remember { mutableStateOf(auth?.currentUser) }
+private fun accountUser(auth: FirebaseAuth?): FirebaseUser? {
+    var user by remember(auth) { mutableStateOf(auth?.currentUser) }
     DisposableEffect(auth) {
         val listener = FirebaseAuth.AuthStateListener { user = it.currentUser }
         auth?.addAuthStateListener(listener)
@@ -116,7 +115,7 @@ private fun accountUser(): FirebaseUser? {
 
 @Composable
 internal fun TeacherAccountShortcut(onOpen: () -> Unit) {
-    val user = accountUser()
+    val user = accountUser(TeacherAccount.auth())
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.surface, shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
@@ -137,8 +136,10 @@ internal fun TeacherAccountShortcut(onOpen: () -> Unit) {
 internal fun TeacherAccountCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val user = accountUser()
-    val canSignIn = TeacherAccount.auth() != null
+    var account by remember { mutableStateOf(TeacherAccount.accountUiState()) }
+    val auth = account.auth
+    val user = accountUser(auth)
+    val canSignIn = account.canSignIn
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     Text("Аккаунт", style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
@@ -148,10 +149,10 @@ internal fun TeacherAccountCard() {
             Text(user?.email ?: "Войдите через Google, чтобы получать и назначать работы. Словари, тесты и локальный ИИ доступны и без аккаунта.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             if (user==null) {
                 Button(onClick={
-                    if(!busy && canSignIn) {
+                    if(!busy && auth != null) {
                         busy=true; message=""
                         scope.launch {
-                            try { TeacherAccount.signIn(context) }
+                            try { TeacherAccount.signIn(context, auth) }
                             catch(e: CancellationException){throw e}
                             catch(e: Exception){message=TeacherAccount.message(e)}
                             finally{busy=false}
@@ -161,12 +162,18 @@ internal fun TeacherAccountCard() {
                     if(busy) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
                     else { Text("G",fontWeight=FontWeight.Bold);Spacer(Modifier.width(10.dp));Text("Войти через Google") }
                 }
+                if (account.canRetry) {
+                    OutlinedButton(onClick={
+                        message=""
+                        account=TeacherAccount.accountUiState()
+                    },modifier=Modifier.fillMaxWidth(),enabled=!busy) { Text("Повторить подключение") }
+                }
             } else {
                 OutlinedButton(onClick={
-                    scope.launch { busy=true;try { TeacherAccount.signOut(context) } finally{busy=false} }
-                },enabled=!busy) { Text("Выйти из аккаунта") }
+                    auth?.let { active -> scope.launch { busy=true;try { TeacherAccount.signOut(context, active) } finally{busy=false} } }
+                },enabled=!busy && auth!=null) { Text("Выйти из аккаунта") }
             }
-            TeacherAccount.accountIssue(canSignIn)?.let { issue ->
+            account.issue?.let { issue ->
                 Text(issue.userMessage(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(message.isNotEmpty()) Text(message,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)

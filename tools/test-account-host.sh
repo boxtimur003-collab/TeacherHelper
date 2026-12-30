@@ -39,5 +39,16 @@ assert 'private fun db():com.google.firebase.firestore.CollectionReference {\n  
 assert cloud.count('FirebaseFirestore.getInstance()') == 1
 assert 'buildConfigField("boolean", "AUTH_ENABLED", (!qa).toString())' in gradle
 assert 'applicationIdSuffix = ".qa"' in gradle
+# Compose uses exactly the tested snapshot for listener and both account actions;
+# keyed state and DisposableEffect dispose stale listener on replacement.
+assert 'var account by remember { mutableStateOf(TeacherAccount.accountUiState()) }' in account
+assert 'val auth = account.auth' in account
+assert 'val user = accountUser(auth)' in account
+assert 'var user by remember(auth)' in account and 'DisposableEffect(auth)' in account
+assert 'onDispose { auth?.removeAuthStateListener(listener) }' in account
+assert 'TeacherAccount.signIn(context, auth)' in account and 'TeacherAccount.signOut(context, active)' in account
+assert 'if (account.canRetry)' in account and 'account=TeacherAccount.accountUiState()' in account
+assert 'fun accountUiState() = readiness.uiState()' in account
+
 print('Production bindings, memory-only Firestore and QA separation guards: PASS (static source checks)')
 PY
