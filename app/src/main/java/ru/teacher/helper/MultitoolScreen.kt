@@ -137,7 +137,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                     }
                 }
                 report = result
-                // The first item contains the worksheet, the next is the result.
+                // Import and editor occupy two items; the result follows.
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -150,7 +150,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
     }
 
     LaunchedEffect(report, referencePage, historyPage, wordPage) {
-        if (report != null && !referencePage && !historyPage && !wordPage) list.animateScrollToItem(1)
+        if (report != null && !referencePage && !historyPage && !wordPage) list.animateScrollToItem(2)
     }
 
     fun import(uri: Uri, photoFile: File? = null) {
@@ -263,6 +263,13 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
         } else if (referencePage) {
             ReferencePage(refSection, query, { refSection = it }, { query = it }, Modifier.weight(1f),ready)
         } else {
+            DraftActionBar(
+                busy = busy,
+                hasText = field.text.isNotBlank(),
+                onJump = { scope.launch { list.animateScrollToItem(1) } },
+                onCopy = { clip.setText(AnnotatedString(field.text)); notify = "Черновик скопирован." },
+                onClear = { confirmClear = true },
+            )
             LazyColumn(
                 state = list,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -302,6 +309,10 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                                 }
                             }
                         }
+                    }
+                }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Текст задания", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                         OutlinedTextField(
                             value = field,
@@ -324,7 +335,6 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                                 val next = (Regex("\\((\\d+)\\)").findAll(field.text).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0) + 1
                                 insertAtSelection("($next)")
                             }, enabled = !busy, label = { Text("Пометка (1)") })
-                            AssistChip(onClick = { confirmClear = true }, enabled = field.text.isNotBlank() && !busy, label = { Text("Очистить") })
                         }
                         val selectedWord=remember(field.selection,field.text){
                             Wiktionary.selectedWord(field.text,field.selection.start,field.selection.end)
@@ -437,6 +447,29 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                 }
             }
         }
+    }
+}
+
+/** Fixed actions stay reachable even when the worksheet fills the scroll area. */
+@Composable
+private fun DraftActionBar(
+    busy: Boolean,
+    hasText: Boolean,
+    onJump: () -> Unit,
+    onCopy: () -> Unit,
+    onClear: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onJump, enabled = !busy, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 2.dp)) { Text("К тексту", maxLines = 1) }
+        TextButton(onClick = onCopy, enabled = !busy && hasText, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 2.dp)) { Text("Копировать", maxLines = 1) }
+        TextButton(onClick = onClear, enabled = !busy && hasText, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 2.dp)) { Text("Очистить", maxLines = 1) }
     }
 }
 
