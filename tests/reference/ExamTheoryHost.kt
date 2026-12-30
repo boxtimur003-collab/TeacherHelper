@@ -20,6 +20,21 @@ fun main(args:Array<String>){
     check(ExamTheory.search(ExamKind.EGE,"№9 росток").single().detail.cautions.any{"Росток" in it})
     check(ExamTheory.search(ExamKind.EGE,"№10 взимать").single().detail.cautions.any{"взимать" in it})
     check(ExamTheory.search(ExamKind.EGE,"№15 стеклянный").single().topic.number==15)
+    // Academic rule: despite (preposition) and not looking (gerund) differ; the traditional
+    // separate НЕ spellings must also be findable in the relevant EGE and mixed OGE lessons.
+    val ne=ExamTheory.search(ExamKind.EGE,"№13 преминуть")
+    check(ne.size==1){"Missing traditional НЕ exception in EGE 13: $ne"}
+    check(ne.single().detail.cautions.any{listOf("не преминуть","не поздоровиться","не обессудьте","не терпится").all(it::contains)})
+    val particle=ExamTheory.search(ExamKind.EGE,"№14 невзирая").single()
+    check(particle.detail.rules.any{"несмотря на" in it&&"невзирая на" in it&&"слитно" in it})
+    check(particle.detail.rules.none{"несмотря на — устойчивые раздельные сочетания" in it})
+    check(particle.detail.examples.any{"Несмотря на сильный ветер" in it&&"не смотря на клавиатуру" in it&&"вопреки" in it&&"не глядя" in it})
+    check(ne.single().detail.cautions.any{"несмотря на" in it&&"не смотря на" in it})
+    for(number in listOf(6,7)){
+        check(ExamTheory.search(ExamKind.OGE,"№$number преминуть").single().related.single{it.id==13}.detail==ne.single().detail)
+        check(ExamTheory.search(ExamKind.OGE,"№$number невзирая").single().related.single{it.id==14}.detail==particle.detail)
+    }
+    println("THEORY НЕ/PREPOSITIONS PASS: distinction, traditional exceptions, original contrast, EGE13/14 and OGE6/7 search routes")
     check(ExamTheory.search(ExamKind.OGE,"№2 односоставные").single().detail.rules.any{"Односоставные" in it})
     check(ExamTheory.search(ExamKind.OGE,"№9 примыкание").single().topic.number==9)
     check(ExamTheory.search(ExamKind.OGE,"№7 взимать").single().related.any{it.id==10})
