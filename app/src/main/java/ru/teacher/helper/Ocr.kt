@@ -146,14 +146,11 @@ object Ocr {
                 ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             }
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-        val deg = when (orient) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> 0f
-        }
-        if (deg != 0f) {
-            val m = Matrix().apply { postRotate(deg) }
+        // BitmapFactory returns the stored raster, not an EXIF-corrected photograph.
+        // Both reflection and rotation are necessary for mirrored camera images.
+        val matrix = OcrPhotoOrientation.matrixValues(orient)
+        if (matrix != null) {
+            val m = Matrix().apply { setValues(matrix) }
             val r = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
             if (r !== b) b.recycle()
             b = r
