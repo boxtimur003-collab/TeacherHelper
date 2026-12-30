@@ -1,0 +1,76 @@
+name: TeacherHelper offline account card Android QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-login-availability-ui-dec30]
+    paths:
+      - '.github/workflows/teacher-login-device-qa.yml'
+      - 'tests/login-device/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: teacher-login-device-qa
+  cancel-in-progress: false
+jobs:
+  android-account-guest-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-login-availability-ui-dec30'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only source overlay and previous APK provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = b3c30797f2b8d0968afb98f72daa3d7852fb7eca
+          test "$(git rev-parse HEAD^1^{tree})" = e7485b648df82d983c1b4a61c9fe36d5f50bb575
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/login-paths
+          printf '%s\n' '.github/workflows/teacher-login-device-qa.yml' 'tests/login-device/run.py' | sort > /tmp/login-allowed
+          cmp /tmp/login-paths /tmp/login-allowed
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/artifacts/18261663540" > /tmp/login-artifact.json
+          jq -e '.id==18261663540 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:a52ef4178c69d24f7a9a3ffb8ef2de14ea929684b187acf4f1d14c7e36473d1c" and .workflow_run.id==52803089838 and .workflow_run.head_sha=="b3c30797f2b8d0968afb98f72daa3d7852fb7eca"' /tmp/login-artifact.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18261663540/zip" > /tmp/teacher-login-qa.zip
+          echo 'a52ef4178c69d24f7a9a3ffb8ef2de14ea929684b187acf4f1d14c7e36473d1c  /tmp/teacher-login-qa.zip' | sha256sum --check
+          python3 - <<'PY'
+          import zipfile,pathlib
+          with zipfile.ZipFile('/tmp/teacher-login-qa.zip') as z:
+              assert z.testzip() is None
+              assert z.namelist()==['TeacherHelper.apk'],z.namelist()
+              pathlib.Path('TeacherHelper.apk').write_bytes(z.read('TeacherHelper.apk'))
+          PY
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Check QA APK signature and identity
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+      - name: Start clean Android emulator and verify disabled account card offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherloginqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherloginqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > login-emulator.log 2>&1 &
+          timeout 600 python3 tests/login-device/run.py TeacherHelper.apk
+          adb uninstall ru.teacher.helper.qa
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          timeout 1000 bash tools/qa-release.sh
+      - name: Save account and standard UI evidence (including failure evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-account-device-proof
+          path: |
+            account-device-proof/
+            ui-smoke/
+            login-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
