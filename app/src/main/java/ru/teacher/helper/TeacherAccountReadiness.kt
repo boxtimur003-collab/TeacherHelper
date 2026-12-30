@@ -10,6 +10,17 @@ internal class TeacherAccountReadiness<T : Any>(
 ) {
     fun auth(): T? = if (releaseEnabled) loadAuth() else null
 
+    data class UiState<T : Any>(val auth: T?, val issue: TeacherLoginDiagnostics.Issue?) {
+        val canSignIn: Boolean get() = auth != null
+        val canRetry: Boolean get() = issue == TeacherLoginDiagnostics.Issue.AUTH_UNAVAILABLE
+    }
+
+    /** One identity lookup serves both the button and its auth-state listener. */
+    fun uiState(): UiState<T> {
+        val identity = auth()
+        return UiState(identity, accountIssue(identity != null))
+    }
+
     fun cloudReady(): Boolean = releaseEnabled && memoryOnly() && auth() != null
 
     fun accountIssue(authAvailable: Boolean): TeacherLoginDiagnostics.Issue? = when {
