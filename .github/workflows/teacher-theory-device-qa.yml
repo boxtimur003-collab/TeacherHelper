@@ -1,0 +1,98 @@
+name: TeacherHelper offline theory real Android UI QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-theory-ui-dec30]
+    paths:
+      - '.github/workflows/teacher-theory-device-qa.yml'
+      - 'tests/theory-device/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: teacher-theory-device-qa
+  cancel-in-progress: false
+jobs:
+  android-theory-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-theory-ui-dec30'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only source overlay and previous APK provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = de777d015c748fbae714df04a7908fe05ab3c7cc
+          test "$(git rev-parse HEAD^1^{tree})" = fb2324218334a2fefb6a12648dcb7f2aab75c7ac
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/theory-paths
+          printf '%s\n' '.github/workflows/teacher-theory-device-qa.yml' 'tests/theory-device/helper/AndroidManifest.xml' 'tests/theory-device/helper/ClipboardFixtureActivity.java' 'tests/theory-device/run.py' | sort > /tmp/theory-allowed
+          cmp /tmp/theory-paths /tmp/theory-allowed
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/commits/ace0f54c16181b6b62453d6afa4fd44efbf859af" --jq .tree.sha)" = fb2324218334a2fefb6a12648dcb7f2aab75c7ac
+          gh api "repos/$repo/actions/artifacts/18249515978" > /tmp/theory-artifact.json
+          jq -e '.id==18249515978 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:4fb3195f73f29bafc7ed0b32f4dbef3821a3a54bb34bc2e14f83f527aab4fc6c" and .workflow_run.id==52769821585 and .workflow_run.head_sha=="ace0f54c16181b6b62453d6afa4fd44efbf859af"' /tmp/theory-artifact.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18249515978/zip" > /tmp/teacher-theory-qa.zip
+          echo '4fb3195f73f29bafc7ed0b32f4dbef3821a3a54bb34bc2e14f83f527aab4fc6c  /tmp/teacher-theory-qa.zip' | sha256sum --check
+          python3 - <<'PY'
+          import zipfile,pathlib
+          p=pathlib.Path('theory-input');p.mkdir()
+          with zipfile.ZipFile('/tmp/teacher-theory-qa.zip') as z:
+              assert z.testzip() is None
+              assert z.namelist()==['TeacherHelper.apk'],z.namelist()
+              (p/'TeacherHelper.apk').write_bytes(z.read('TeacherHelper.apk'))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0 platforms;android-34'
+      - name: Check QA APK signature and identity
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose theory-input/TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging theory-input/TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+      - name: Build a separate fixed-string clipboard fixture (no permissions)
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD/tests/theory-device/helper"
+          W="$(mktemp -d)"
+          A="$ANDROID_HOME/platforms/android-34/android.jar"
+          B="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p "$W/classes" "$W/dex"
+          javac -encoding UTF-8 -source 8 -target 8 -classpath "$A" -d "$W/classes" "$root/ClipboardFixtureActivity.java"
+          "$B/d8" --min-api 28 --lib "$A" --output "$W/dex" "$W/classes/ru/teacher/qafixture/clipboard/ClipboardFixtureActivity.class"
+          "$B/aapt" package -f -M "$root/AndroidManifest.xml" -I "$A" -F "$W/unsigned.apk"
+          (cd "$W/dex"; "$B/aapt" add "$W/unsigned.apk" classes.dex)
+          "$B/zipalign" -f 4 "$W/unsigned.apk" "$W/aligned.apk"
+          keytool -genkeypair -keystore "$W/fixture-only.jks" -storepass android -keypass android -alias qa -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=Disposable Teacher QA Fixture'
+          "$B/apksigner" sign --ks "$W/fixture-only.jks" --ks-pass pass:android --key-pass pass:android --out theory-input/ClipboardFixture.apk "$W/aligned.apk"
+          "$B/apksigner" verify theory-input/ClipboardFixture.apk
+          "$B/aapt" dump badging theory-input/ClipboardFixture.apk | grep -F "package: name='ru.teacher.qafixture.clipboard'"
+          "$B/aapt" dump permissions theory-input/ClipboardFixture.apk > "$W/permissions.txt"
+          if grep -F 'uses-permission' "$W/permissions.txt"; then echo 'Fixture must have no permissions' >&2; exit 1; fi
+      - name: Start clean Android emulator and exercise full theory lessons offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teachertheoryqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teachertheoryqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > theory-emulator.log 2>&1 &
+          timeout 1600 python3 tests/theory-device/run.py theory-input/TeacherHelper.apk theory-input/ClipboardFixture.apk
+      - name: Save synthetic theory UI proof (including failure evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-Theory-device-proof
+          path: |
+            theory-device-proof/
+            theory-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
