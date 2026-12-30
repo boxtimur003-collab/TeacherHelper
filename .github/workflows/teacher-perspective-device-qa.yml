@@ -1,0 +1,82 @@
+name: TeacherHelper offline perspective Android comparison QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-perspective-ui-clear-dec30]
+    paths:
+      - '.github/workflows/teacher-perspective-device-qa.yml'
+      - 'tests/perspective-device/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: teacher-perspective-device-qa
+  cancel-in-progress: false
+jobs:
+  android-perspective-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-perspective-ui-clear-dec30'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only source overlay and both APK provenances
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 8a6b9d4dcb713cb9ca3ea996abf35e118d9d684e
+          test "$(git rev-parse HEAD^1^{tree})" = 25a7d7ee479ff8dd4923b0d3bacfe648ff3b6a18
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/perspective-paths
+          printf '%s\n' '.github/workflows/teacher-perspective-device-qa.yml' 'tests/perspective-device/fixtures/teacher-page-upright.png' 'tests/perspective-device/fixtures/teacher-page-mild.png' 'tests/perspective-device/fixtures/teacher-page-stronger.png' 'tests/perspective-device/fixtures/teacher-page-opposite.png' 'tests/perspective-device/fixtures/teacher-page-ambiguous.png' 'tests/perspective-device/run.py' | sort > /tmp/perspective-allowed
+          cmp /tmp/perspective-paths /tmp/perspective-allowed
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/commits/2b39ca7f93e0f45a7f0d5133722e19b5a52dae39" --jq .tree.sha)" = 1a934a04cccff33fedac042a8ca710d93ce78982
+          test "$(gh api "repos/$repo/git/commits/545a5b5d09d2e4d4c96c213303751e90cd621bc8" --jq .tree.sha)" = 1a934a04cccff33fedac042a8ca710d93ce78982
+          gh api "repos/$repo/actions/artifacts/18258766377" > /tmp/perspective-baseline.json
+          jq -e '.id==18258766377 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:3a9eb1341ed459ea78700a43a4318dc61ecad5085db8854e2ceb05393987e3cc" and .workflow_run.id==52791773082 and .workflow_run.head_sha=="2b39ca7f93e0f45a7f0d5133722e19b5a52dae39"' /tmp/perspective-baseline.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18258766377/zip" > /tmp/perspective-baseline.zip
+          echo '3a9eb1341ed459ea78700a43a4318dc61ecad5085db8854e2ceb05393987e3cc  /tmp/perspective-baseline.zip' | sha256sum --check
+          gh api "repos/$repo/actions/artifacts/18261805080" > /tmp/perspective-candidate.json
+          jq -e '.id==18261805080 and .name=="TeacherHelper-QA" and .expired==false and .digest=="sha256:ee3820e5db9961495ad033c945bb52d3e642841f12941fb833f8e1921f82434f" and .workflow_run.id==52797858689 and .workflow_run.head_sha=="8a6b9d4dcb713cb9ca3ea996abf35e118d9d684e"' /tmp/perspective-candidate.json >/dev/null
+          gh api "repos/$repo/actions/artifacts/18261805080/zip" > /tmp/perspective-candidate.zip
+          echo 'ee3820e5db9961495ad033c945bb52d3e642841f12941fb833f8e1921f82434f  /tmp/perspective-candidate.zip' | sha256sum --check
+          python3 - <<'PY'
+          import zipfile,pathlib
+          p=pathlib.Path('perspective-input');p.mkdir()
+          for variant in ('baseline','candidate'):
+              with zipfile.ZipFile('/tmp/perspective-'+variant+'.zip') as z:
+                  assert z.testzip() is None
+                  assert z.namelist()==['TeacherHelper.apk'],z.namelist()
+                  (p/(variant+'.apk')).write_bytes(z.read('TeacherHelper.apk'))
+          PY
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Check QA APK signatures and identities
+        run: |
+          for variant in baseline candidate; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "perspective-input/$variant.apk"
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "perspective-input/$variant.apk" | grep -F "package: name='ru.teacher.helper.qa'"
+          done
+      - name: Start clean Android emulator and compare five imports offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherperspectiveqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherperspectiveqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > perspective-emulator.log 2>&1 &
+          timeout 1450 python3 tests/perspective-device/run.py perspective-input/baseline.apk perspective-input/candidate.apk
+      - name: Save synthetic OCR UI proof (including failure evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-perspective-device-proof
+          path: |
+            perspective-device-proof/
+            perspective-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
