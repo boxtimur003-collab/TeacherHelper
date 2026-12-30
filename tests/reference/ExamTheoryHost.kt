@@ -20,6 +20,20 @@ fun main(args:Array<String>){
     check(ExamTheory.search(ExamKind.EGE,"№9 росток").single().detail.cautions.any{"Росток" in it})
     check(ExamTheory.search(ExamKind.EGE,"№10 взимать").single().detail.cautions.any{"взимать" in it})
     check(ExamTheory.search(ExamKind.EGE,"№15 стеклянный").single().topic.number==15)
+    // Distinguish the non-prefix Ъ cases and the loanword Ь before о.
+    val signs=ExamTheory.search(ExamKind.EGE,"№10 изъян")
+    check(signs.size==1){"Missing traditional Ъ spelling in EGE 10: $signs"}
+    check(signs.single().detail.rules.any{listOf("двух-","трёх-","четырёх-","двухъярусный").all(it::contains)})
+    check(signs.single().detail.cautions.any{listOf("изъян","субъект","объект").all(it::contains)})
+    check(signs.single().detail.rules.any{"бульон" in it&&"перед о" in it})
+    check(signs.single().detail.examples.any{"трёхъязычный" in it&&"вьюга" in it})
+    for(number in listOf(6,7)){
+        for(word in listOf("изъян","двухъярусный","объект","бульон")){
+            check(ExamTheory.search(ExamKind.OGE,"№$number $word").single().related.single{it.id==10}.detail==signs.single().detail)
+        }
+    }
+    println("THEORY SEPARATING SIGNS PASS: ЕГЭ10, ОГЭ6/7; compound and traditional Ъ, loanword Ь before о, original contrast")
+
     // Academic rule: despite (preposition) and not looking (gerund) differ; the traditional
     // separate НЕ spellings must also be findable in the relevant EGE and mixed OGE lessons.
     val ne=ExamTheory.search(ExamKind.EGE,"№13 преминуть")
