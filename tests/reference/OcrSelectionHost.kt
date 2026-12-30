@@ -1,6 +1,7 @@
 package ru.teacher.helper
 
 import java.io.File
+import kotlin.math.roundToInt
 
 // Host-only stand-in for dictionary lookup; production uses the actual Dict.exactKnown.
 object Dict {
@@ -8,7 +9,52 @@ object Dict {
     fun exactKnown(word: String) = word.lowercase() in known
 }
 
+// Frozen baseline projection from build47 Ocr.kt for a real-model regression comparison.
+private fun legacySkew(w: Int, h: Int, px: ByteArray): Float {
+    val step = kotlin.math.max(1, w / 700)
+    val sw = w / step
+    val sh = h / step
+    val xs = ArrayList<Int>()
+    val ys = ArrayList<Int>()
+    for (y in 0 until sh) for (x in 0 until sw) {
+        if (px[y * step * w + x * step].toInt() == 0) { xs.add(x); ys.add(y) }
+    }
+    if (xs.size < 500) return 0f
+    val hist = IntArray(sh + 2 * sw + 4)
+    var bestAngle = 0f
+    var bestScore = -1.0
+    for (halfDegree in -12..12) {
+        val a = halfDegree * 0.5f
+        val rad = a * kotlin.math.PI.toFloat() / 180f
+        val c = kotlin.math.cos(rad)
+        val sin = kotlin.math.sin(rad)
+        hist.fill(0)
+        for (i in xs.indices) hist[(ys[i] * c - xs[i] * sin).roundToInt() + sw]++
+        val score = hist.sumOf { it.toDouble() * it }
+        if (score > bestScore) { bestAngle = a; bestScore = score }
+    }
+    return bestAngle
+}
+
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "skew") {
+        val w = args[1].toInt(); val h = args[2].toInt()
+        val px = File(args[3]).readBytes()
+        require(px.size == w * h)
+        print("${legacySkew(w,h,px)} ${OcrSkew.angle(w,h,px)}")
+        return
+    }
+    if (args.firstOrNull() == "mode") {
+        val first = OcrRead(File(args[1]).readText(), args[2].toInt())
+        val other = OcrRead(File(args[3]).readText(), args[4].toInt(), true)
+        print(if (OcrSelection.prefer(first, other).singleBlock) 6 else 3)
+        return
+    }
+    if (args.firstOrNull() == "clean") {
+        print(OcrFix.clean(File(args[1]).readText()))
+        return
+    }
+
     if (args.firstOrNull() == "choose") {
         val first = OcrRead(File(args[1]).readText(), args[2].toInt())
         val other = OcrRead(File(args[3]).readText(), args[4].toInt(), true)
