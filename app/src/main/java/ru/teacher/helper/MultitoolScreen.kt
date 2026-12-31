@@ -73,6 +73,7 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
     var report by remember { mutableStateOf<MultiReport?>(null) }
     var notify by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
+    var columnPreview by remember { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
 
     fun openWord(input:String?=null) {
@@ -220,6 +221,27 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
         }
     }
 
+    columnPreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = { columnPreview = null },
+            title = { Text("Две колонки: предпросмотр") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Только для двух отдельных заданий, не для таблиц и пар ответов. Проверьте порядок по оригиналу. Черновик не изменится.", style = MaterialTheme.typography.bodySmall)
+                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                        item { SelectionContainer { Text(preview) } }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                clip.setText(AnnotatedString(preview))
+                notify = "Вариант по колонкам скопирован. Черновик не изменён."
+                columnPreview = null
+            }) { Text("Скопировать") } },
+            dismissButton = { TextButton(onClick = { columnPreview = null }) { Text("Закрыть") } },
+        )
+    }
+
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -335,6 +357,12 @@ fun MultitoolScreen(ready: Boolean, progress: Int, error: String, onBack: () -> 
                                 val next = (Regex("\\((\\d+)\\)").findAll(field.text).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0) + 1
                                 insertAtSelection("($next)")
                             }, enabled = !busy, label = { Text("Пометка (1)") })
+                        }
+                        val columnOrder = remember(field.text) { OcrColumnPreview.twoNumberedBlocks(field.text) }
+                        if (columnOrder != null) {
+                            OutlinedButton(onClick = { columnPreview = columnOrder }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                Text("Просмотреть по двум колонкам")
+                            }
                         }
                         val selectedWord=remember(field.selection,field.text){
                             Wiktionary.selectedWord(field.text,field.selection.start,field.selection.end)
