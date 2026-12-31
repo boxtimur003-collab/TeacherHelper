@@ -240,6 +240,16 @@ internal object StudyCorpus {
         val exam=if("-oge-" in id)ExamKind.OGE else ExamKind.EGE
         return pool(spec.id,exam).firstOrNull{it.id==id}
     }
+    /** Match the actual fresh-first practice contract when displaying available sizes. */
+    data class Availability(val total:Int,val fresh:Int) {
+        val nextSize:Int get()=if(fresh>0)fresh else total
+    }
+
+    fun availability(id:String,exam:ExamKind,seen:Set<String>):Availability {
+        val all=pool(id,exam)
+        return Availability(all.size,all.count{it.id !in seen})
+    }
+
     fun practice(id:String,exam:ExamKind,count:Int,seen:Set<String>,random:Random):List<ExamQuestion>{
         val all=pool(id,exam);val fresh=all.filterNot{it.id in seen}
         return (if(fresh.isNotEmpty())fresh else all).shuffled(random).take(count.coerceAtLeast(0))
