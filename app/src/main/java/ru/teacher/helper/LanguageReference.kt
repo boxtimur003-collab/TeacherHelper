@@ -121,9 +121,12 @@ object LanguageReference {
             "В обычной записи после слов автора перед прямой речью ставят двоеточие, а прямую речь заключают в кавычки. При обратном порядке знаки определяются интонацией и положением слов автора.", "Он спросил: «Ты готов?» — «Да», — ответила она."),
     )
 
-    private val searchable by lazy { entries.map { e -> e to normalize((listOf(e.title,e.rule,e.example)+e.terms).joinToString(" ")) } }
+    // Stress marks are display aids, not letters; index and search the same spelling.
+    // Keep the offset-preserving normalization used by punctuationHints unchanged.
+    private fun normalizeSearch(text: String) = normalize(text).replace("\u0301", "")
+    private val searchable by lazy { entries.map { e -> e to normalizeSearch((listOf(e.title,e.rule,e.example)+e.terms).joinToString(" ")) } }
     fun search(section: Section, query: String): List<Entry> {
-        val wanted = normalize(query).trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val wanted = normalizeSearch(query).trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         return searchable.filter { (e,index) -> e.section == section && wanted.all { it in index } }.map { it.first }
     }
 
