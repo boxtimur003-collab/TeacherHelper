@@ -18,6 +18,21 @@ fun main(args:Array<String>){
     check(allLessons.flatMap{it.detail.searchable()}.all{it.length>22})
     check(allLessons.map{it.detail}.toSet().size==40)
     check(ExamTheory.search(ExamKind.EGE,"№9 росток").single().detail.cautions.any{"Росток" in it})
+
+    // A stressed -ывать/-ивать form with alternating о/а is not a valid root check.
+    val rootCheck=ExamTheory.search(ExamKind.EGE,"№9 опаздывать")
+    check(rootCheck.size==1){"Missing о/а root-check caution in EGE9: $rootCheck"}
+    val rootDetail=rootCheck.single().detail
+    check(rootDetail.cautions.any{listOf("безударное о", "несовершенного вида", "-ывать/-ивать", "корневое о сменилось на а", "опоздать", "по́здно", "опаздывать").all(it::contains)})
+    check(rootDetail.examples.any{listOf("бросает", "бро́сить", "набрасывать").all(it::contains)})
+    for(word in listOf("опаздывать", "набрасывать")){
+        check(ExamTheory.search(ExamKind.EGE,"№9 $word").single().detail==rootDetail)
+        for(number in listOf(6,7)){
+            check(ExamTheory.search(ExamKind.OGE,"№$number $word").single().related.single{it.id==9}.detail==rootDetail)
+        }
+    }
+    println("THEORY ROOT CHECK PASS: EGE9 and OGE6/7; invalid о/а imperfective checks and original positive contrasts")
+
     check(ExamTheory.search(ExamKind.EGE,"№10 взимать").single().detail.cautions.any{"взимать" in it})
     check(ExamTheory.search(ExamKind.EGE,"№15 стеклянный").single().topic.number==15)
     // Derived nouns normally retain N/NN of the source; specific derivational patterns do not.
