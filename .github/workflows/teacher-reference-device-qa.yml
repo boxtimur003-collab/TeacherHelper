@@ -22,14 +22,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify the exact QA-only overlay and app source provenance
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^1)" = d1f915c1ea645cb3a6b540e86ba9586d9b775e2f
-          test "$(git rev-parse HEAD^1^{tree})" = 0f0afe4345a9c7cb0dd002ce75ba41c69cf68294
-          git diff --name-only HEAD^1 HEAD | sort > /tmp/reference-paths
+          test "$(git rev-parse HEAD^1)" = fc3a8afbc59ba106db7e295f7120725e35b966e6
+          test "$(git rev-parse HEAD^1^{tree})" = 2e5ad164f77a378b4e96cb18258ab913f6a9195b
+          test "$(git rev-parse HEAD^1^1)" = d1f915c1ea645cb3a6b540e86ba9586d9b775e2f
+          test "$(git rev-parse HEAD^1^1^{tree})" = 0f0afe4345a9c7cb0dd002ce75ba41c69cf68294
+          test "$(git diff --name-only HEAD^1 HEAD)" = '.github/workflows/teacher-reference-device-qa.yml'
+          git diff --name-only HEAD^1^1 HEAD | sort > /tmp/reference-paths
           printf '%s\n' '.github/workflows/teacher-reference-device-qa.yml' 'tests/reference-device/helper/AndroidManifest.xml' 'tests/reference-device/helper/ClipboardFixtureActivity.java' 'tests/reference-device/run.py' | sort > /tmp/reference-allowed
           cmp /tmp/reference-paths /tmp/reference-allowed
           test "$(git hash-object app/src/main/java/ru/teacher/helper/LanguageReference.kt)" = b25ca6e1fcd17866a01624432762a96997517179
@@ -102,7 +105,13 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
-          echo no | avdmanager create avd --force -n teacherreferenceqa -k 'system-images;android-34;google_apis;x86_64'
+          export ANDROID_USER_HOME="$RUNNER_TEMP/teacher-reference-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force -n teacherreferenceqa -k 'system-images;android-34;google_apis;x86_64' -p "$ANDROID_AVD_HOME/teacherreferenceqa.avd"
+          test -s "$ANDROID_AVD_HOME/teacherreferenceqa.ini"
+          test -s "$ANDROID_AVD_HOME/teacherreferenceqa.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx teacherreferenceqa
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
           "$ANDROID_HOME/emulator/emulator" -avd teacherreferenceqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > reference-emulator.log 2>&1 &
           timeout 1600 python3 tests/reference-device/run.py reference-input/TeacherHelper.apk reference-input/ClipboardFixture.apk
