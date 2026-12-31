@@ -407,18 +407,21 @@ fun ExamPracticeScreen(
             if(studyList.isNotEmpty()) item{SectionLabel("Тематический тренажёр")}
             items(studyList,key={"study:"+it.id}){t->
                 val key="study:"+t.id
+                val available=remember(t.id,seenStudy){StudyCorpus.availability(t.id,ExamKind.EGE,seenStudy)}
                 Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
                     OutlinedCard(onClick={selected=if(selected==key)"" else key},modifier=Modifier.fillMaxWidth(),shape=SheetShape){
                         Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                             Column(Modifier.weight(1f)){
                                 Text(t.title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Medium)
                                 Text(t.count.toString()+" заданий · "+t.description,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=2)
+                                Text(if(available.fresh>0)"Новых ${available.fresh} из ${available.total}" else "Новых 0 · начнётся новый круг (${available.total})",
+                                    style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
                             }
                             Text("›",color=colors.primary)
                         }
                     }
                     if(selected==key){
-                        PracticeSizes(t.count,!loadingSession){beginStudy(t.id,t.title,it)}
+                        PracticeSizes(available.nextSize,!loadingSession){beginStudy(t.id,t.title,it)}
                         val source=when(t.id) {
                             "n-nn" -> "https://rus-ege.sdamgia.ru/test?theme=214"
                             "pre-pri","y-i","z-s","hard-soft" -> "https://rus-ege.sdamgia.ru/test?category_id=381&filter=all&ttest=true"
