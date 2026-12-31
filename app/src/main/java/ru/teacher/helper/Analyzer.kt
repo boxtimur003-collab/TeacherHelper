@@ -25,6 +25,8 @@ data class Analysis(
     val wordSteps: List<Solver.WordStep> = emptyList(),
     /** Введённое ударение и единственный другой вариант локального словаря. */
     val stressIssues: List<Pair<String, String>> = emptyList(),
+    /** Tokens containing both Cyrillic and Latin letters, left unchanged for manual review. */
+    val mixedScriptWords: List<String> = emptyList(),
 )
 
 /** Ставит ударения, находит орфографические ошибки и подбирает слова по шаблону с пропущенными буквами. */
@@ -36,13 +38,16 @@ object Analyzer {
     // Исходные шаблоны для Solver.gapTokens не меняются.
     private val MARKED_WORD = Regex("[А-Яа-яЁё][А-Яа-яЁё\u0301]*(?:[-‑][А-Яа-яЁё][А-Яа-яЁё\u0301]*)*")
     private val MARKED_RUN = Regex("[А-Яа-яЁё._…\u0301]+(?:[-‑][А-Яа-яЁё\u0301]+)*")
+    // Mixed OCR words are review-only. Keep compounds and explicit gaps together,
+    // but do not merge ordinary single-dot punctuation or numbered task markers.
+    private val MIXED_REVIEW_TOKEN = Regex("[A-Za-zА-Яа-яЁё0-9\u0301]+(?:(?:[-‑]|_+|\\.{2,}|…+)[A-Za-zА-Яа-яЁё0-9\u0301]+)*")
     private val RED = SpanStyle(color = Color(0xFFF28B82), textDecoration = TextDecoration.Underline)
     private val YELLOW = SpanStyle(color = Color(0xFFFDD663))
     private val BLUE = SpanStyle(color = Color(0xFF8AB4F8), fontWeight = FontWeight.Bold)
     private val GREEN = SpanStyle(color = Color(0xFF81C995), fontWeight = FontWeight.Bold)
     private const val ACUTE = "\u0301"
 
-    private enum class Kind { WORD, PATTERN, WEAK }
+    private enum class Kind { WORD, PATTERN, WEAK, MIXED }
 
     /** WEAK — шаблон только с одиночными точками («к.рта»): точка может оказаться просто опечаткой, поэтому он считается шаблоном, только если что-то нашлось. */
     private class Tok(val start: Int, val end: Int, val kind: Kind)
@@ -92,6 +97,31 @@ object Analyzer {
     }
 
     private fun tokenize(text: String, includeStress: Boolean = false): List<Tok> {
+        // Solver uses the unchanged legacy gap tokenizer. Only review/replacement
+        // recognizes mixed-script spans, and never sends them to the dictionary.
+        if (!includeStress) return tokenizeRuns(text, false)
+        val mixed = MIXED_REVIEW_TOKEN.findAll(text).filter { match ->
+            match.value.any(::isLetter) && match.value.any { it in 'A'..'Z' || it in 'a'..'z' }
+        }.toList()
+        if (mixed.isEmpty()) return tokenizeRuns(text, true)
+        val result = ArrayList<Tok>()
+        var cursor = 0
+        fun ordinary(until: Int) {
+            if (until <= cursor) return
+            tokenizeRuns(text.substring(cursor, until), true).forEach {
+                result.add(Tok(cursor + it.start, cursor + it.end, it.kind))
+            }
+        }
+        for (match in mixed) {
+            ordinary(match.range.first)
+            cursor = match.range.last + 1
+            result.add(Tok(match.range.first, cursor, Kind.MIXED))
+        }
+        ordinary(text.length)
+        return result
+    }
+
+    private fun tokenizeRuns(text: String, includeStress: Boolean): List<Tok> {
         val res = ArrayList<Tok>()
         val runs = if (includeStress) MARKED_RUN else RUN
         val words = if (includeStress) MARKED_WORD else WORD
@@ -186,6 +216,7 @@ object Analyzer {
         val amb = LinkedHashMap<String, String>()
         val pats = LinkedHashMap<String, List<Sug>>()
         val stressIssues = LinkedHashMap<String, String>()
+        val mixedScriptWords = LinkedHashSet<String>()
         val wordSteps=ArrayList<Solver.WordStep>()
         val b = AnnotatedString.Builder()
         var last = 0
@@ -263,6 +294,13 @@ object Analyzer {
             b.append(text.substring(last, t.start))
             last = t.end
             val w = text.substring(t.start, t.end)
+            if (t.kind == Kind.MIXED) {
+                mixedScriptWords.add(w)
+                b.withStyle(YELLOW) { append(w) }
+                if (explainWords) wordSteps.add(Solver.WordStep(w, "",
+                    "Смешаны кириллица и латиница. Автоматический словарный разбор пропущен. Сверьте исходный текст или фото; это не обязательно ошибка."))
+                continue
+            }
             if (t.kind == Kind.WORD) {
                 emitWord(w, t.start)
                 continue
@@ -288,7 +326,7 @@ object Analyzer {
             }
         }
         b.append(text.substring(last))
-        return Analysis(b.toAnnotatedString(), errs.toList(), amb.toList(), pats.toList(), wordSteps=wordSteps, stressIssues=stressIssues.toList())
+        return Analysis(b.toAnnotatedString(), errs.toList(), amb.toList(), pats.toList(), wordSteps=wordSteps, stressIssues=stressIssues.toList(), mixedScriptWords=mixedScriptWords.toList())
     }
 
     /** Заменяет в тексте все вхождения слова (или шаблона) from на to; части других слов не затрагиваются. */
@@ -296,6 +334,7 @@ object Analyzer {
         val sb = StringBuilder()
         var last = 0
         for (t in tokenize(text, includeStress = true)) {
+            if (t.kind == Kind.MIXED) continue
             val w = text.substring(t.start, t.end)
             if (w == from) {
                 sb.append(text, last, t.start).append(to)

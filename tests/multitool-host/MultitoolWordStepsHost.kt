@@ -47,6 +47,7 @@ fun main(args:Array<String>){
     check(both.wordSteps[0].explanation.replace('‑','-')==both.wordSteps[2].explanation)
     println("PASS nonbreaking hyphen: compound word, exact spelling lookup, unknown compound, source preservation, whole-token replacement")
     checkGapReplacement()
+    checkMixedScriptReview()
     checkInvalidStressReference()
 
 }
@@ -185,4 +186,40 @@ private fun checkInvalidStressReference(){
     check(wrong.answer.startsWith("Ответ: не найдено\n")&&wrong.answer.contains("Проверьте вручную")){wrong.answer}
     check(listOf("такСиста","муТантов","уМышленно").none{it in wrong.answer})
     println("PASS actual corrupt reference: 8 exact pin records, bare/marked/case input unmodified, no fake ambiguity or authoritative accent, no corrupt gap suggestion label, solver correct/incorrect mode abstains while curated звонИт remains trusted")
+}
+
+
+/** Mixed OCR tokens are not Cyrillic word fragments: do not propose or rewrite partial tokens. */
+private fun checkMixedScriptReview(){
+    val raw="Проверь слово: шумнй.\nOCR: шумнйX."
+    val report=Analyzer.run(raw,false,true,explainWords=true)
+    check(report.text.text==raw)
+    check(report.mixedScriptWords==listOf("шумнйX")){report.mixedScriptWords}
+    check(report.wordSteps.map{it.original}.takeLast(2)==listOf("шумнй","шумнйX")){report.wordSteps}
+    check(report.wordSteps.last().outcome.isEmpty()&&report.wordSteps.last().lookupWord==null)
+    check(report.wordSteps.last().explanation.contains("Автоматический словарный разбор пропущен"))
+    val choice=report.errors.single{it.first=="шумнй"}.second.single{it.word=="шумный"}
+    val fixed=Analyzer.replaceToken(raw,"шумнй",choice.word)
+    check(fixed=="Проверь слово: шумный.\nOCR: шумнйX."){fixed}
+    val rechecked=Analyzer.run(fixed,false,true,explainWords=true)
+    check(rechecked.mixedScriptWords==listOf("шумнйX")&&rechecked.errors.none{it.first=="шумнй"})
+    check(Analyzer.replaceToken(raw,"шумнйX","шумный")==raw)
+    val source="слoво, пpивет, пр..бeжать, USB-порт, по‑ру́cски; шумнй.шумнйX; 1) дом; 2.слово; English; слoво"
+    val mixed=listOf("слoво","пpивет","пр..бeжать","USB-порт","по‑ру́cски","шумнйX")
+    val review=Analyzer.run(source,false,true,explainWords=true)
+    check(review.text.text==source)
+    check(review.mixedScriptWords==mixed){review.mixedScriptWords}
+    check(review.wordSteps.map{it.original}==mixed.take(5)+listOf("шумнй","шумнйX","дом","слово","слoво")){review.wordSteps}
+    check(review.wordSteps.filter{it.original in mixed}.all{it.outcome.isEmpty()&&it.lookupWord==null})
+    check(review.errors.none{it.first in mixed}&&review.patterns.none{it.first in mixed})
+    check(Analyzer.replaceToken(source,"слово","пример")==source.replace("2.слово","2.пример"))
+    check(Analyzer.replaceToken(source,"шумнй","шумный")==source.replace("шумнй.шумнйX","шумный.шумнйX"))
+    // The local review warns rather than adding an accent or dictionary guess to the mixed span.
+    for(input in mixed){
+        val stressOnly=Analyzer.run(input,true,false,explainWords=true)
+        check(stressOnly.text.text==input&&stressOnly.mixedScriptWords==listOf(input))
+        check(stressOnly.ambiguous.isEmpty()&&stressOnly.stressIssues.isEmpty()&&stressOnly.wordSteps.single().lookupWord==null)
+    }
+    check(Analyzer.gapTokens("бе..шумный, пр..бывать в покое").map{it.third}==listOf("бе..шумный","пр..бывать"))
+    println("PASS mixed-script OCR tokens reviewed whole, no dictionary guess or partial replacement, intentional gaps/hyphens/numbered punctuation preserved")
 }

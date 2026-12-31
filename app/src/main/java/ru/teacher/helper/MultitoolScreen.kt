@@ -606,9 +606,16 @@ private fun DictionaryResult(result: Analysis, spell: Boolean, stress: Boolean, 
     SelectionContainer {
         Text(result.text.text, style = MaterialTheme.typography.bodyLarge)
     }
-    if (spell && result.errors.isEmpty()) {
+    if (spell && result.errors.isEmpty() && result.mixedScriptWords.isEmpty()) {
         Text("По используемым правилам неизвестные слова не отмечены. Смысл, контекст и пунктуация этим не проверяются.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (result.mixedScriptWords.isNotEmpty()) {
+        Text("Смешаны кириллица и латиница: ${result.mixedScriptWords.size}", style = MaterialTheme.typography.titleMedium)
+        Text("Это может быть обычное написание или ошибка распознавания. Сверьте исходный текст вручную; автоматической замены нет.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        result.mixedScriptWords.take(80).forEach { word -> SelectionContainer { Text(word) } }
+        if (result.mixedScriptWords.size > 80) Text("Показаны первые 80 слов. Проверяйте большой текст по частям.")
     }
     val groups = listOf("Не найдено в словаре" to result.errors, "Слова с пропусками" to result.patterns)
     groups.forEach { (title, items) ->
