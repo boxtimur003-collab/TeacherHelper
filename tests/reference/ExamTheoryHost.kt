@@ -46,6 +46,24 @@ fun main(args:Array<String>){
     }
     println("THEORY SEPARATING SIGNS PASS: ЕГЭ10, ОГЭ6/7; compound and traditional Ъ, loanword Ь before о, original contrast")
 
+    // The full lesson must not apply the infinitive rule to stressed personal endings or omit
+    // the rarer I-conjugation exceptions (Gramota answers 308967, 328369, 324379).
+    val conjugation=ExamTheory.search(ExamKind.EGE,"№12 зиждиться")
+    check(conjugation.size==1){"Missing I-conjugation exception in EGE12: $conjugation"}
+    val conjugationDetail=conjugation.single().detail
+    check(conjugationDetail.rules.any{listOf("безударные", "брить", "стелить", "зиждиться", "зыбиться", "I спряжение").all(it::contains)})
+    check(conjugationDetail.rules.any{listOf("гнать", "держать", "дышать", "слышать", "смотреть", "видеть", "ненавидеть", "зависеть", "терпеть", "обидеть", "вертеть").all(it::contains)})
+    check(conjugationDetail.cautions.any{listOf("под ударением", "пьёшь (I спряжение)", "лети́шь (II спряжение)", "стелешь", "стелют").all(it::contains)})
+    check(conjugationDetail.examples.any{listOf("зиждется", "зыблются", "незыблемый", "-ем-").all(it::contains)})
+    for(word in listOf("зиждиться", "зыбиться", "незыблемый")){
+        check(ExamTheory.search(ExamKind.EGE,"№12 $word").single().detail==conjugationDetail)
+        for(number in listOf(6,7)){
+            check(ExamTheory.search(ExamKind.OGE,"№$number $word").single().related.single{it.id==12}.detail==conjugationDetail)
+        }
+    }
+    println("THEORY CONJUGATION PASS: EGE12 and OGE6/7; unstressed/stressed distinction, rare I exceptions and participle suffix contrast")
+
+
     // Academic rule: despite (preposition) and not looking (gerund) differ; the traditional
     // separate НЕ spellings must also be findable in the relevant EGE and mixed OGE lessons.
     val ne=ExamTheory.search(ExamKind.EGE,"№13 преминуть")
