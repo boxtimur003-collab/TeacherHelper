@@ -21,6 +21,16 @@ fun main() {
     check(r.punctuationHints("İ Я думаю: может\nбыть.").single().phrase == "может\nбыть")
     check(r.punctuationHints("Мы ведь всё-таки договорились.").map { it.key } == listOf("nonintro", "nonintro"))
     check(r.search(LanguageReference.Section.SPELLING, "ударения").any{it.key=="stress"})
+    // Both ordinary typing and a copied stress-marked word find the exact same rule.
+    listOf("каталог" to "катало́г", "лесной" to "лесно́й", "корень" to "ко́рень").forEach { (plain, accented) ->
+        val unmarked = r.search(LanguageReference.Section.SPELLING, plain)
+        val marked = r.search(LanguageReference.Section.SPELLING, accented)
+        check(unmarked.isNotEmpty() && unmarked.map { it.key } == marked.map { it.key })
+    }
+    check(r.search(LanguageReference.Section.SPELLING, "каталог").any { it.key == "stress" })
+    check(r.search(LanguageReference.Section.SPELLING, "лесной").any { it.key == "roots" })
+    check(r.punctuationHints("Катало́г, по-моему, готов.").single().phrase == "по-моему")
+
     check(r.search(LanguageReference.Section.SPELLING, "нн").any{it.key=="nnverb"})
     check(r.search(LanguageReference.Section.SPELLING, "цыган").any{it.key=="yafterc"})
     check(r.search(LanguageReference.Section.SPELLING, "исключения").any{it.key=="verbs"})
