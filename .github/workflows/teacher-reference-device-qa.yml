@@ -1,0 +1,127 @@
+name: TeacherHelper offline reference real Android UI QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-reference-search-device-dec31]
+    paths:
+      - '.github/workflows/teacher-reference-device-qa.yml'
+      - 'tests/reference-device/**'
+permissions:
+  contents: read
+concurrency:
+  group: teacher-reference-search-device-qa-dec31
+  cancel-in-progress: false
+jobs:
+  android-reference-ui:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-reference-search-device-dec31'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      TEACHER_QA: '1'
+      TEACHER_EMBED_MODEL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only overlay and app source provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = d1f915c1ea645cb3a6b540e86ba9586d9b775e2f
+          test "$(git rev-parse HEAD^1^{tree})" = 0f0afe4345a9c7cb0dd002ce75ba41c69cf68294
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/reference-paths
+          printf '%s\n' '.github/workflows/teacher-reference-device-qa.yml' 'tests/reference-device/helper/AndroidManifest.xml' 'tests/reference-device/helper/ClipboardFixtureActivity.java' 'tests/reference-device/run.py' | sort > /tmp/reference-allowed
+          cmp /tmp/reference-paths /tmp/reference-allowed
+          test "$(git hash-object app/src/main/java/ru/teacher/helper/LanguageReference.kt)" = b25ca6e1fcd17866a01624432762a96997517179
+          test "$(git hash-object tests/reference/LanguageReferenceTest.kt)" = af6c5fe7408df3464e1b74164f2aa0f71ac1af3e
+          test "$(git hash-object tools/qa-release.sh)" = a6cedb19fca292a5112cb9c5d05bd119855ea28e
+          test "$(git hash-object app/src/main/assets/exam-bank-v1.snapshot)" = 722f153b2487cb8abffd4c10b01202bc3c22f6af
+      - name: Verify live theme contrast
+        run: python3 tools/test-live-themes.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0 platforms;android-34'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Set up Android NDK and CMake
+        run: sdkmanager "platforms;android-34" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Unpack dictionaries
+        run: gunzip app/src/main/assets/words.txt.gz app/src/main/assets/stress.txt.gz app/src/main/assets/freq.txt.gz app/src/main/assets/morph.txt.gz
+      - name: Fetch pinned local engine and licenses (slim QA APK)
+        run: bash tools/prepare-local-ai.sh
+      - name: Build and verify isolated debug QA APK (no production signing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p reference-input
+          gradle --no-daemon assembleDebug
+          grep -R -F 'AUTH_ENABLED = false;' app/build/generated/source/buildConfig/debug
+          cp app/build/outputs/apk/debug/app-debug.apk TeacherHelper.apk
+          cp TeacherHelper.apk reference-input/TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('TeacherHelper.apk') as z:
+              names=set(z.namelist())
+              assert not any(n.endswith('.gguf') for n in names)
+              assert 'assets/local-ai/qwen-LICENSE.txt' in names
+              snapshot='assets/exam-bank-v1.snapshot'
+              assert z.read(snapshot)==open('app/src/main/'+snapshot,'rb').read()
+              for abi in ('arm64-v8a','x86_64'):
+                  for lib in ('teacher_core','teacher_ai'):
+                      assert f'lib/{abi}/lib{lib}.so' in names,(abi,lib)
+          PY
+      - name: Build a separate fixed-string clipboard fixture (no permissions)
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD/tests/reference-device/helper"
+          W="$(mktemp -d)"
+          A="$ANDROID_HOME/platforms/android-34/android.jar"
+          B="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p "$W/classes" "$W/dex"
+          javac -encoding UTF-8 -source 8 -target 8 -classpath "$A" -d "$W/classes" "$root/ClipboardFixtureActivity.java"
+          "$B/d8" --min-api 28 --lib "$A" --output "$W/dex" "$W/classes/ru/teacher/qafixture/clipboard/ClipboardFixtureActivity.class"
+          "$B/aapt" package -f -M "$root/AndroidManifest.xml" -I "$A" -F "$W/unsigned.apk"
+          (cd "$W/dex"; "$B/aapt" add "$W/unsigned.apk" classes.dex)
+          "$B/zipalign" -f 4 "$W/unsigned.apk" "$W/aligned.apk"
+          keytool -genkeypair -keystore "$W/fixture-only.jks" -storepass android -keypass android -alias qa -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=Disposable Teacher QA Fixture'
+          "$B/apksigner" sign --ks "$W/fixture-only.jks" --ks-pass pass:android --key-pass pass:android --out reference-input/ClipboardFixture.apk "$W/aligned.apk"
+          "$B/apksigner" verify reference-input/ClipboardFixture.apk
+          "$B/aapt" dump badging reference-input/ClipboardFixture.apk | grep -F "package: name='ru.teacher.qafixture.clipboard'"
+          "$B/aapt" dump permissions reference-input/ClipboardFixture.apk > "$W/permissions.txt"
+          if grep -F 'uses-permission' "$W/permissions.txt"; then echo 'Fixture must have no permissions' >&2; exit 1; fi
+      - name: Start disposable emulator, run exact search and punctuation QA
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n teacherreferenceqa -k 'system-images;android-34;google_apis;x86_64'
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherreferenceqa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > reference-emulator.log 2>&1 &
+          timeout 1600 python3 tests/reference-device/run.py reference-input/TeacherHelper.apk reference-input/ClipboardFixture.apk
+      - name: Run existing standard offline release UI smoke on fresh QA install
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb uninstall ru.teacher.helper.qa
+          adb uninstall ru.teacher.qafixture.clipboard
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          timeout 1200 bash tools/qa-release.sh
+      - name: Save synthetic reference and standard smoke proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-Reference-device-proof
+          path: |
+            reference-device-proof/
+            reference-emulator.log
+            ui-smoke/
+          if-no-files-found: warn
+          retention-days: 7
