@@ -94,6 +94,24 @@ fun main(args:Array<String>){
         check(ExamTheory.search(ExamKind.OGE,"№$number невзирая").single().related.single{it.id==14}.detail==particle.detail)
     }
     println("THEORY НЕ/PREPOSITIONS PASS: distinction, traditional exceptions, original contrast, EGE13/14 and OGE6/7 search routes")
+    val spp = ExamTheory.search(ExamKind.EGE,"№19").single().detail
+    check(spp.rules.any{it.startsWith("Обычно придаточная")}) { "Missing СПП boundary qualification" }
+    val sppCases = listOf(
+        "усечена" to "Кто-то оставил зонт, но я не выяснил кто.",
+        "противопоставлении" to "Начни не когда стемнеет, а утром.",
+        "непосредственно" to "Теперь станет понятно и где поставить шкаф.",
+        "однородный ряд" to "Я помогу на выходных или когда закончу проект."
+    )
+    for ((term, example) in sppCases) {
+        check(spp.cautions.any{term in it})
+        check(spp.examples.any{it.startsWith(example)})
+        check(ExamTheory.search(ExamKind.EGE,"№19 $term").single().detail==spp)
+        for (number in listOf(4,5)) {
+            check(ExamTheory.search(ExamKind.OGE,"№$number $term").single().related.single{it.id==19}.detail==spp)
+        }
+    }
+    check(spp.cautions.any{"логическом выделении" in it && "запятая возможна" in it})
+    println("THEORY SPP PASS: four boundary exceptions and original examples, EGE19 / OGE4,5 search")
     check(ExamTheory.search(ExamKind.OGE,"№2 односоставные").single().detail.rules.any{"Односоставные" in it})
     check(ExamTheory.search(ExamKind.OGE,"№9 примыкание").single().topic.number==9)
     check(ExamTheory.search(ExamKind.OGE,"№7 взимать").single().related.any{it.id==10})
