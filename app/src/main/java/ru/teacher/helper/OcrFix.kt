@@ -16,6 +16,8 @@ object OcrFix {
     private val DIG = mapOf('0' to 'о', '3' to 'з', '6' to 'б', '4' to 'ч')
 
     private val TOKEN = Regex("[A-Za-zА-Яа-яЁё0-9]+")
+    // Numbered worksheet sub-items such as 4а) or 3б. are not dictionary words.
+    private val ITEM_LABEL = Regex("(?m)^[ \t]*([0-9]+[А-Яа-яЁё])[.)](?=[ \t]|$)")
     private fun isCyr(c: Char) = c in 'А'..'я' || c == 'Ё' || c == 'ё'
     private fun isLat(c: Char) = c in 'A'..'Z' || c in 'a'..'z'
 
@@ -24,7 +26,8 @@ object OcrFix {
         t = t.replace("\u00AD", "") // мягкий перенос
         // Видимый дефис может быть частью задания или слова, а не переносом.
         // В отличие от мягкого переноса, не удаляем его автоматически.
-        t = TOKEN.replace(t) { m -> fixToken(m.value) }
+        val labels = ITEM_LABEL.findAll(t).mapNotNull { it.groups[1]?.range }.toSet()
+        t = TOKEN.replace(t) { m -> if (m.range in labels) m.value else fixToken(m.value) }
         // Только лишние пробелы в конце строк; многоточия задания сохраняются.
         return t.lines().joinToString("\n") { it.trimEnd() }.trim()
     }
