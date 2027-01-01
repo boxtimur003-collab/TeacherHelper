@@ -1,0 +1,123 @@
+name: TeacherHelper build62 and build63 to build64 offline signed delta and install QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-two-base-delta-device-jan01]
+    paths:
+      - '.github/workflows/teacher-delta-device-qa.yml'
+      - 'tests/delta-native/**'
+permissions:
+  contents: read
+concurrency:
+  group: teacher-two-base-delta-device-qa-jan01
+  cancel-in-progress: false
+jobs:
+  offline-upgrade:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-two-base-delta-device-jan01'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [62, 63]
+    env:
+      BASE_NUMBER: ${{ matrix.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only overlay and existing delta code
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 6af9bc6edc323bd81ce85eb23868856306c7bc88
+          test "$(git rev-parse HEAD^1^{tree})" = 8e76038f04ea443a7eddfedb35f8cf22722008b4
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/delta-paths
+          printf '%s\n' '.github/workflows/teacher-delta-device-qa.yml' 'tests/delta-native/Driver.kt' 'tests/delta-native/run.sh' | sort > /tmp/delta-allowed
+          cmp /tmp/delta-paths /tmp/delta-allowed
+          test "$(git hash-object app/src/main/java/ru/teacher/helper/ApkDelta.kt)" = c4e3a13ef021a78158c164751fef46636c87dcdb
+          test "$(git hash-object app/src/main/assets/exam-bank-v1.snapshot)" = 722f153b2487cb8abffd4c10b01202bc3c22f6af
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Download pinned public APKs and obtain the exact direct patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p delta-input delta-native-proof
+          case "$BASE_NUMBER" in
+            62) base_size=156963289; base_sha=c13fa5e9bbe1e5737475701077b36f59e3a49452150d89f885a71a530f05a0ed; patch_sha=34a6ab5e4bc959a2fb34d26e679667bfca6631f789e52fc8aae33185ee7fdc40 ;;
+            63) base_size=156979673; base_sha=54b03652ec7dbbe3dd208a92f7f342b43f7972e5fcdf80b15e29c10f598718e2; patch_sha=eb4c99690f1e351793a72bbbe2bc67b897ebe4850296da4b37c50df47e7c7061 ;;
+            *) exit 2 ;;
+          esac
+          curl -fLSs --max-time 180 --max-filesize 157000000 "https://github.com/boxtimur003-collab/TeacherHelper/releases/download/build-${BASE_NUMBER}/TeacherHelper.apk" -o delta-input/base.apk
+          test "$(stat -c%s delta-input/base.apk)" = "$base_size"
+          printf '%s  %s\n' "$base_sha" delta-input/base.apk | sha256sum -c | tee delta-native-proof/input-hash-checks.txt
+          if [ "$BASE_NUMBER" = 62 ]; then
+            curl -fLSs --max-time 180 --max-filesize 157000000 'https://github.com/boxtimur003-collab/TeacherHelper/releases/download/build-64/TeacherHelper.apk' -o delta-input/target.apk
+            test "$(stat -c%s delta-input/target.apk)" = 156979673
+            printf '%s\n' '1ba99d6b3b14376efe1dfe1f0616ef1d948c0fda8807609538944ed7ace66f8c  delta-input/target.apk' | sha256sum -c | tee -a delta-native-proof/input-hash-checks.txt
+            test "$(git hash-object tools/apk_delta.py)" = 16dc299dbe2ae37c547ab5b9a7c2318ba7b319e5
+            python3 tools/apk_delta.py delta-input/base.apk delta-input/target.apk --out-dir delta-input
+            mv "delta-input/TeacherHelper-$base_sha.thdelta" delta-input/update.thdelta
+          else
+            curl -fLSs --max-time 180 --max-filesize 11000000 "https://github.com/boxtimur003-collab/TeacherHelper/releases/download/build-64/TeacherHelper-$base_sha.thdelta" -o delta-input/update.thdelta
+          fi
+          test "$(stat -c%s delta-input/update.thdelta)" = 10119858
+          printf '%s  %s\n' "$patch_sha" delta-input/update.thdelta | sha256sum -c | tee -a delta-native-proof/input-hash-checks.txt
+      - name: Reconstruct exact published build64 using unchanged production parser
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v kotlinc
+          kotlinc -version
+          kotlinc app/src/main/java/ru/teacher/helper/ApkDelta.kt tests/delta-native/Driver.kt -include-runtime -d delta-input/driver.jar
+          java -jar delta-input/driver.jar delta-input "$BASE_NUMBER" | tee delta-native-proof/reconstruction.log
+          test "$(stat -c%s delta-input/reconstructed-build64.apk)" = 156979673
+          printf '%s\n' '1ba99d6b3b14376efe1dfe1f0616ef1d948c0fda8807609538944ed7ace66f8c  delta-input/reconstructed-build64.apk' | sha256sum -c | tee delta-native-proof/reconstructed-hash-check.txt
+          sha256sum delta-input/base.apk delta-input/update.thdelta delta-input/reconstructed-build64.apk | tee delta-native-proof/all-hashes.txt
+      - name: Verify both exact official signed APKs using Android SDK (no signing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'build-tools;35.0.0' 'platform-tools'
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          for label in base reconstructed-build64; do
+            "$BT/apksigner" verify --min-sdk-version 28 --verbose --print-certs "delta-input/$label.apk" | tee "delta-native-proof/$label-signer.txt"
+            grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' "delta-native-proof/$label-signer.txt"
+            grep -F 'Signer #1 certificate SHA-256 digest: 9e26470814ee9f01939bba6628b12e4b62d205d236851782ffdac92357bdb24b' "delta-native-proof/$label-signer.txt"
+            "$BT/aapt" dump badging "delta-input/$label.apk" | grep '^package:' > "delta-native-proof/$label-package.txt"
+          done
+          grep -F "package: name='ru.teacher.helper' versionCode='$BASE_NUMBER' versionName='1.0.$BASE_NUMBER'" delta-native-proof/base-package.txt
+          grep -F "package: name='ru.teacher.helper' versionCode='64' versionName='1.0.64'" delta-native-proof/reconstructed-build64-package.txt
+      - name: Start fresh disposable AOSP emulator and verify normal in-place upgrade without launching
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;default;x86_64'
+          export ANDROID_USER_HOME="$RUNNER_TEMP/teacher-delta-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force -n teacherdeltaofflineqa -k 'system-images;android-34;default;x86_64' -p "$ANDROID_AVD_HOME/teacherdeltaofflineqa.avd"
+          test -s "$ANDROID_AVD_HOME/teacherdeltaofflineqa.ini"
+          test -s "$ANDROID_AVD_HOME/teacherdeltaofflineqa.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx teacherdeltaofflineqa
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherdeltaofflineqa -port 5554 -wipe-data -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > delta-emulator.log 2>&1 &
+          trap 'adb -s emulator-5554 emu kill || true' EXIT
+          timeout 1200 bash tests/delta-native/run.sh "$BASE_NUMBER"
+      - name: Save synthetic-only verification evidence (no APK upload)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-Delta-${{ matrix.base }}-64-native-proof
+          path: |
+            delta-native-proof/
+            delta-emulator.log
+            !delta-native-proof/events-private.tmp
+          if-no-files-found: warn
+          retention-days: 7
