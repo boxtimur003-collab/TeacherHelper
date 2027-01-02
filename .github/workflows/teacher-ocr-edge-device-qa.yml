@@ -1,0 +1,126 @@
+name: TeacherHelper offline OCR edge-crop real photo import QA (isolated)
+on:
+  push:
+    branches: [qa/teacher-ocr-edge-device-jan02]
+    paths:
+      - '.github/workflows/teacher-ocr-edge-device-qa.yml'
+      - 'tests/ocr-edge-device/**'
+permissions:
+  contents: read
+concurrency:
+  group: teacher-ocr-edge-device-qa-jan02
+  cancel-in-progress: false
+jobs:
+  android-ocr-edge-photo:
+    if: github.repository == 'boxtimur003-collab/TeacherHelper' && github.ref == 'refs/heads/qa/teacher-ocr-edge-device-jan02'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, candidate]
+    timeout-minutes: 50
+    env:
+      TEACHER_QA: '1'
+      TEACHER_EMBED_MODEL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact QA-only overlay and candidate source provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = 93adc611ffa696e3a7363b730d166e66d3d20d3e
+          test "$(git rev-parse HEAD^1^{tree})" = 3d94240d2be8bd5b91a80aaef5d8a0d54f539722
+          git diff --name-only HEAD^1 HEAD | sort > /tmp/ocr-edge-paths
+          printf '%s\n' '.github/workflows/teacher-ocr-edge-device-qa.yml' 'tests/ocr-edge-device/fixture.b64' 'tests/ocr-edge-device/run.py' 'app/src/main/java/ru/teacher/helper/Ocr.kt' 'app/src/main/java/ru/teacher/helper/OcrRotationGeometry.kt' | sort > /tmp/ocr-edge-allowed
+          cmp /tmp/ocr-edge-paths /tmp/ocr-edge-allowed
+          test "$(git hash-object app/src/main/java/ru/teacher/helper/OcrFix.kt)" = 8cb95a31836d6b13f73892f68a1c3d9bf13fec6d
+          test "$(git hash-object app/src/main/java/ru/teacher/helper/Ocr.kt)" = 4dd60fda984b3e0b73c38b044e3354846f3fcff1
+          test "$(git hash-object app/src/main/java/ru/teacher/helper/MultitoolScreen.kt)" = 4fca720e70c18894955564949e5b426595a3ddd4
+          test "$(git hash-object tools/qa-release.sh)" = a6cedb19fca292a5112cb9c5d05bd119855ea28e
+          test "$(git hash-object app/src/main/assets/exam-bank-v1.snapshot)" = 722f153b2487cb8abffd4c10b01202bc3c22f6af
+          test "$(git hash-object app/src/main/assets/tessdata/rus.traineddata)" = 702e3c43c863cf3325002c9d2cc38045e01314a9
+          test "$(git hash-object app/src/main/java/ru/teacher/helper/OcrRotationGeometry.kt)" = 8fc4f532cf173e1b28c5a3c7c8d81e15a315ff42
+          python3 -m py_compile tests/ocr-edge-device/run.py
+      - name: Materialize original released source for baseline only (local checkout only)
+        if: matrix.variant == 'baseline'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show HEAD^1:app/src/main/java/ru/teacher/helper/Ocr.kt > app/src/main/java/ru/teacher/helper/Ocr.kt
+          rm app/src/main/java/ru/teacher/helper/OcrRotationGeometry.kt
+          test "$(git hash-object app/src/main/java/ru/teacher/helper/Ocr.kt)" = 542c71fcf154f9114a016459201911eb16d76504
+      - name: Verify live theme contrast
+        run: python3 tools/test-live-themes.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;35.0.0 platforms;android-34'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Set up Android NDK and CMake
+        run: sdkmanager "platforms;android-34" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Unpack dictionaries
+        run: gunzip app/src/main/assets/words.txt.gz app/src/main/assets/stress.txt.gz app/src/main/assets/freq.txt.gz app/src/main/assets/morph.txt.gz
+      - name: Fetch pinned local engine and licenses (slim QA APK)
+        run: bash tools/prepare-local-ai.sh
+      - name: Build and verify isolated debug QA APK (no production signing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon assembleDebug
+          grep -R -F 'AUTH_ENABLED = false;' app/build/generated/source/buildConfig/debug
+          cp app/build/outputs/apk/debug/app-debug.apk TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose TeacherHelper.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging TeacherHelper.apk | grep -F "package: name='ru.teacher.helper.qa'"
+          python3 - <<'PY'
+          import hashlib,zipfile
+          with zipfile.ZipFile('TeacherHelper.apk') as z:
+              names=set(z.namelist())
+              assert not any(n.endswith('.gguf') for n in names)
+              assert 'assets/local-ai/qwen-LICENSE.txt' in names
+              for name in ('assets/exam-bank-v1.snapshot','assets/tessdata/rus.traineddata'):
+                  raw=z.read(name)
+                  assert raw==open('app/src/main/'+name,'rb').read()
+                  print(name,hashlib.sha256(raw).hexdigest())
+              for abi in ('arm64-v8a','x86_64'):
+                  for lib in ('teacher_core','teacher_ai'):
+                      assert f'lib/{abi}/lib{lib}.so' in names,(abi,lib)
+          PY
+      - name: Start single disposable AOSP emulator and run actual local photo import plus fresh release smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'system-images;android-34;default;x86_64'
+          export ANDROID_USER_HOME="$RUNNER_TEMP/teacher-ocr-edge-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force -n teacherocredgeqa -k 'system-images;android-34;default;x86_64' -p "$ANDROID_AVD_HOME/teacherocredgeqa.avd"
+          test -s "$ANDROID_AVD_HOME/teacherocredgeqa.ini"
+          test -s "$ANDROID_AVD_HOME/teacherocredgeqa.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx teacherocredgeqa
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd teacherocredgeqa -port 5554 -wipe-data -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 3072 -cores 2 > ocr-edge-emulator.log 2>&1 &
+          trap 'adb -s emulator-5554 emu kill || true' EXIT
+          timeout 1600 python3 tests/ocr-edge-device/run.py TeacherHelper.apk ${{ matrix.variant }}
+          adb -s emulator-5554 uninstall ru.teacher.helper.qa
+          python3 tests/ocr-edge-device/run.py --verify-offline-only
+          if [ "${{ matrix.variant }}" = candidate ]; then timeout 1200 bash tools/qa-release.sh; fi
+          python3 tests/ocr-edge-device/run.py --verify-offline-only
+      - name: Save synthetic-only photo import and standard smoke proof (no APK upload)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TeacherHelper-OcrEdge-${{ matrix.variant }}-device-proof
+          path: |
+            ocr-edge-device-proof/
+            ocr-edge-emulator.log
+            ui-smoke/
+          if-no-files-found: warn
+          retention-days: 7
