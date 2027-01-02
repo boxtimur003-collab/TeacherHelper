@@ -254,16 +254,18 @@ object Ocr {
     /** Conservative correction of measured text-line tilt. */
     private fun skewAngle(bin: Gray): Float = OcrSkew.angle(bin.w, bin.h, bin.px)
 
-    /** Поворот вокруг центра на белом фоне, размер не меняется. */
+    /** Deskew onto a bounded white canvas; preserve text at all four edges. */
     private fun rotate(g: Gray, deg: Float): Gray {
+        val geometry = OcrRotationGeometry.canvas(g.w, g.h, deg)
+        val m = Matrix().apply { setValues(geometry.transform) }
         val src = g.toBitmap()
-        val dst = Bitmap.createBitmap(g.w, g.h, Bitmap.Config.ARGB_8888)
-        dst.eraseColor(Color.WHITE)
-        val m = Matrix().apply { postRotate(deg, g.w / 2f, g.h / 2f) }
-        Canvas(dst).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
-        src.recycle()
-        val res = fromBitmap(dst)
-        dst.recycle()
-        return res
+        try {
+            val dst = Bitmap.createBitmap(geometry.width, geometry.height, Bitmap.Config.ARGB_8888)
+            try {
+                dst.eraseColor(Color.WHITE)
+                Canvas(dst).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                return fromBitmap(dst)
+            } finally { dst.recycle() }
+        } finally { src.recycle() }
     }
 }
